@@ -259,7 +259,7 @@ def request_router_telemetry() -> None:
                 if found and found.get('node_id') and str(found['node_id']).startswith('!'):
                     nid = found['node_id']
 
-        if not nid or not str(nid).startswith('!') or nid in ('RAU0', '!63ca1feb'):
+        if not nid or not str(nid).startswith('!') or nid in ('RAU0', '!63ca1feb', '!505dc2d7'):
             continue
         # Encolar en outbox para que main.py lo despache espaciadamente
         db.enqueue_outbox(
