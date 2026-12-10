@@ -65,18 +65,27 @@ class MeshWatcher:
         name: Optional[str] = None,
         short_name: Optional[str] = None,
     ) -> bool:
-        """Comprueba si un identificador corresponde al bot local."""
-        if node_id and str(node_id).strip() in cls._local_node_ids:
-            return True
-        if node_id and str(node_id).strip().lower() in cls._local_node_ids:
-            return True
+        """Comprueba si un identificador corresponde al bot local (autodetectado o en env.py)."""
+        from functions import get_local_node_config
+        env_ids, env_shorts = get_local_node_config()
+
+        if node_id:
+            nid_raw = str(node_id).strip()
+            nid_low = nid_raw.lower()
+            if (
+                nid_raw in cls._local_node_ids
+                or nid_low in cls._local_node_ids
+                or nid_low in env_ids
+                or nid_low.lstrip("!") in env_ids
+            ):
+                return True
         if name:
             lname = str(name).strip().lower()
-            if "picobot" in lname or lname in cls._local_node_names:
+            if "picobot" in lname or lname in cls._local_node_names or lname in env_shorts:
                 return True
         if short_name:
             sname = str(short_name).strip().lower()
-            if sname in cls._local_node_names:
+            if sname in cls._local_node_names or sname in env_shorts:
                 return True
         return False
 

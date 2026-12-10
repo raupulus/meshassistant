@@ -247,6 +247,16 @@ def request_router_telemetry() -> None:
     if isinstance(routers_cfg, str):
         routers_cfg = [r.strip() for r in routers_cfg.split(',') if r.strip()]
 
+    # Identificadores locales/base a excluir de solicitudes de telemetría (desde env.py)
+    from functions import get_local_node_config, get_base_node_identifiers
+    local_ids, local_shorts = get_local_node_config()
+    excluded_lower = set(local_ids) | set(local_shorts)
+    for b in get_base_node_identifiers():
+        b_low = b.lower()
+        excluded_lower.add(b_low)
+        if b_low.startswith('!'):
+            excluded_lower.add(b_low.lstrip('!'))
+
     # Obtener routers cercanos (<= 2 saltos exteriores)
     router_nodes = db.get_router_nodes(configured_identifiers=routers_cfg, max_hops=2)
     enqueued = 0
@@ -259,7 +269,15 @@ def request_router_telemetry() -> None:
                 if found and found.get('node_id') and str(found['node_id']).startswith('!'):
                     nid = found['node_id']
 
-        if not nid or not str(nid).startswith('!') or nid in ('RAU0', '!63ca1feb', '!505dc2d7'):
+        r_short = (r.get('short_name') or '').strip().lower()
+        nid_low = str(nid).strip().lower() if nid else ''
+        if (
+            not nid
+            or not str(nid).startswith('!')
+            or nid_low in excluded_lower
+            or nid_low.lstrip('!') in excluded_lower
+            or (r_short and r_short in excluded_lower)
+        ):
             continue
         # Encolar en outbox para que main.py lo despache espaciadamente
         db.enqueue_outbox(

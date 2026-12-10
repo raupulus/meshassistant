@@ -51,6 +51,12 @@ LOCATION_LAT = 36.7361
 LOCATION_LON = -6.4358
 LOCATION_TZ = 'Europe/Madrid'  # zona horaria IANA (gestiona el horario de verano)
 
+## Nodo local del bot (conectado por UART/Serial).
+## Opcional: si se deja vacío se autodetecta automáticamente al conectar por puerto serie.
+## Permite especificar un ID ('!xxxxxxxx') o varios separados por comas / lista (ej. tras cambios de firmware).
+LOCAL_NODE_ID = ''
+LOCAL_NODE_SHORT_NAME = ''  # Opcional: nombre corto del nodo local (ej. 'BOT0')
+
 ## Nodo pasarela propio (azotea) por el que el bot sale a la malla.
 ## /snr muestra la señal de este nodo (nombre corto) como referencia principal.
 MESH_GATEWAY_SHORT_NAME = 'RAU0'

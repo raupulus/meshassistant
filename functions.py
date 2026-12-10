@@ -489,3 +489,59 @@ def is_node_discarded(
                     pass
 
     return False
+
+
+def get_local_node_config() -> tuple[set[str], set[str]]:
+    """Devuelve (local_ids, local_short_names) normalizados en minúsculas desde env.py.
+
+    Lee env.LOCAL_NODE_ID (string, cadena separada por comas o lista/tupla/set)
+    y env.LOCAL_NODE_SHORT_NAME (opcional). Si no están configurados, devuelve
+    conjuntos vacíos y el bot se apoya en la autodetección por UART.
+    """
+    local_ids: set[str] = set()
+    local_shorts: set[str] = set()
+    try:
+        import env
+        raw_ids = getattr(env, 'LOCAL_NODE_ID', None)
+        if isinstance(raw_ids, str):
+            items = [x.strip() for x in raw_ids.split(',') if x.strip()]
+        elif isinstance(raw_ids, (list, tuple, set)):
+            items = [str(x).strip() for x in raw_ids if str(x).strip()]
+        else:
+            items = []
+        for item in items:
+            low = item.lower()
+            local_ids.add(low)
+            bare = low.lstrip('!')
+            if bare:
+                local_ids.add(bare)
+                local_ids.add(f'!{bare}')
+
+        raw_short = getattr(env, 'LOCAL_NODE_SHORT_NAME', None)
+        if isinstance(raw_short, str):
+            s_items = [x.strip() for x in raw_short.split(',') if x.strip()]
+        elif isinstance(raw_short, (list, tuple, set)):
+            s_items = [str(x).strip() for x in raw_short if str(x).strip()]
+        else:
+            s_items = []
+        for s in s_items:
+            local_shorts.add(s.lower())
+    except Exception:
+        pass
+    return local_ids, local_shorts
+
+
+def get_base_node_identifiers() -> list[str]:
+    """Devuelve los identificadores del nodo base/pasarela configurados en env.py."""
+    ids: list[str] = []
+    try:
+        import env
+        for attr in ('BASE_NODE_ID', 'BASE_NODE_SHORT_NAME', 'MESH_GATEWAY_SHORT_NAME'):
+            val = getattr(env, attr, None)
+            if val:
+                s = str(val).strip()
+                if s and s not in ids:
+                    ids.append(s)
+    except Exception:
+        pass
+    return ids

@@ -168,15 +168,22 @@ class GatewayService:
         dash["system_status"] = self.last_system_status
         dash["local_node"] = self.last_local_node
 
-        # Filtrar recent_nodes para excluir el propio bot local
+        # Filtrar recent_nodes para excluir el propio bot local (autodetectado y env.LOCAL_NODE_ID)
+        from functions import get_local_node_config
+        env_local_ids, env_local_shorts = get_local_node_config()
         local_id = (self.last_local_node.get("my_node_id") or "").strip().lower()
         local_name = (self.last_local_node.get("name") or "").strip().lower()
+        excluded_ids = set(env_local_ids)
+        if local_id:
+            excluded_ids.add(local_id)
+            excluded_ids.add(local_id.replace("!", ""))
         if dash.get("recent_nodes"):
             dash["recent_nodes"] = [
                 n for n in dash["recent_nodes"]
-                if (n.get("node_id") or "").strip().lower() != local_id
-                and (n.get("node_id") or "").strip().lower().replace("!", "") != local_id.replace("!", "")
-                and (n.get("name") or "").strip().lower() != local_name
+                if (n.get("node_id") or "").strip().lower() not in excluded_ids
+                and (n.get("node_id") or "").strip().lower().replace("!", "") not in excluded_ids
+                and (not local_name or (n.get("name") or "").strip().lower() != local_name)
+                and (n.get("short_name") or "").strip().lower() not in env_local_shorts
                 and "picobot" not in (n.get("name") or "").strip().lower()
             ][:5]
 
@@ -226,8 +233,13 @@ class GatewayService:
                 if "stats" in include:
                     snapshot_data["stats"] = self.db.stats_summary()
                 if "dashboard" in include:
+                    from functions import get_local_node_config
+                    env_local_ids, _ = get_local_node_config()
+                    exclude_ids = set(env_local_ids)
                     local_id = self.last_local_node.get("my_node_id")
-                    snapshot_data["dashboard"] = self._enrich_dashboard_metrics(self.db.get_dashboard_metrics(exclude_node_ids=local_id))
+                    if local_id:
+                        exclude_ids.add(local_id)
+                    snapshot_data["dashboard"] = self._enrich_dashboard_metrics(self.db.get_dashboard_metrics(exclude_node_ids=exclude_ids or None))
                 snapshot_data["auto_reported_count"] = self.db.count_auto_reported_nodes()
                 if "auto_reported" in include or "security" in include:
                     snapshot_data["auto_reported_nodes"] = self.db.get_auto_reported_nodes(limit=50)
@@ -260,10 +272,12 @@ class GatewayService:
                         r['last_seen_sec'] = diff_sec
                         r['status'] = 'online' if (diff_sec is not None and diff_sec < 86400 and not r.get('offline')) else 'offline'
                         
-                        # Enriquecer con información de trace real más reciente vía base RAU0
+                        # Enriquecer con información de trace real más reciente vía nodo base configurado
                         if nid:
                             try:
-                                t_info = self.db.get_latest_trace_route_info(nid, base_identifiers=['RAU0'])
+                                from functions import get_base_node_identifiers
+                                base_ids = get_base_node_identifiers() or ['RAU0']
+                                t_info = self.db.get_latest_trace_route_info(nid, base_identifiers=base_ids)
                                 if t_info:
                                     r['trace_hops'] = t_info.get('hops')
                                     r['trace_snr_text'] = t_info.get('snr_text')
@@ -948,8 +962,13 @@ class GatewayService:
                 response["data"] = {"id": int(p_id), "note": note_text, "success": ok}
 
             elif action == "get_dashboard_metrics":
+                from functions import get_local_node_config
+                env_local_ids, _ = get_local_node_config()
+                exclude_ids = set(env_local_ids)
                 local_id = self.last_local_node.get("my_node_id")
-                response["data"] = self._enrich_dashboard_metrics(self.db.get_dashboard_metrics(exclude_node_ids=local_id))
+                if local_id:
+                    exclude_ids.add(local_id)
+                response["data"] = self._enrich_dashboard_metrics(self.db.get_dashboard_metrics(exclude_node_ids=exclude_ids or None))
 
             elif action == "broadcast_action":
                 action_type = params.get("action_type")
