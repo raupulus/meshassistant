@@ -293,6 +293,8 @@ def loop():
 
             # Despacho de mensajes programados / cola de difusión periódica (Módulo 04)
             try:
+                from functions import compute_next_scheduled_run, is_scheduled_run_expired
+                missed_window_min = int(getattr(env, 'SCHEDULED_MISSED_WINDOW_MINUTES', 30) or 30)
                 pending_sched = db.get_pending_scheduled_messages()
                 for s_msg in pending_sched:
                     msg_id = s_msg['id']
@@ -300,6 +302,25 @@ def loop():
                     raw_channels = s_msg.get('channels', 'all')
                     p_type = s_msg.get('period_type', 'hours')
                     p_val = max(1, int(s_msg.get('period_value', 1)))
+                    anchor_at = s_msg.get('start_at') or s_msg.get('next_run_at')
+
+                    # Si un mensaje recurrente venció hace más de la ventana de tolerancia
+                    # (ej. tras un apagón o desconexión), no emitirlo a destiempo: reprogramar al próximo slot anclado.
+                    now_check = now_utc()
+                    if is_scheduled_run_expired(
+                        s_msg.get('next_run_at'),
+                        p_type,
+                        now_dt=now_check,
+                        max_delay_minutes=missed_window_min,
+                    ):
+                        next_run_iso = compute_next_scheduled_run(anchor_at, p_type, p_val, now_dt=now_check)
+                        db.reschedule_scheduled_message(msg_id, next_run_iso)
+                        log_p(
+                            f"[scheduled] Mensaje #{msg_id} omitido por ventana expirada "
+                            f"(programado={s_msg.get('next_run_at')}, tolerancia={missed_window_min}m). "
+                            f"Reprogramado a {next_run_iso}"
+                        )
+                        continue
 
                     # Resolver canales de destino (0..7 o todos)
                     target_chs = []
@@ -378,15 +399,13 @@ def loop():
                         if ch_i < len(target_chs) - 1:
                             sleep(2.5)
 
-                    # Calcular próximo disparo
-                    now_dt = now_utc()
-                    next_run_iso = None
-                    if p_type == 'hours':
-                        next_run_iso = (now_dt + timedelta(hours=p_val)).strftime("%Y-%m-%dT%H:%M:%SZ")
-                    elif p_type == 'days':
-                        next_run_iso = (now_dt + timedelta(days=p_val)).strftime("%Y-%m-%dT%H:%M:%SZ")
-                    elif p_type == 'once':
-                        next_run_iso = None
+                    # Calcular próximo disparo anclado a start_at (evita deriva horaria y respeta DST en días)
+                    next_run_iso = compute_next_scheduled_run(
+                        anchor_at,
+                        p_type,
+                        p_val,
+                        now_dt=now_utc(),
+                    )
 
                     db.mark_scheduled_message_sent(msg_id, next_run_at=next_run_iso)
             except Exception as e:

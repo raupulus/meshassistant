@@ -228,6 +228,55 @@ class TestModules(unittest.TestCase):
 
         self.db.delete_scheduled_message(msg_id)
 
+    def test_scheduled_anchor_and_expired_window(self):
+        from datetime import timezone
+        from functions import compute_next_scheduled_run, is_scheduled_run_expired
+
+        # 1. Diario anclado a 07:01 Europe/Madrid (start_at en verano CEST = 05:01Z)
+        #    En invierno CET debe mantenerse a las 07:01 CET (= 06:01Z) sin derivar a las 17:24.
+        now_winter_afternoon = datetime(2026, 12, 11, 18, 35, 0, tzinfo=timezone.utc)
+        next_daily = compute_next_scheduled_run(
+            "2026-09-02T05:01:00Z", "days", 1, now_dt=now_winter_afternoon
+        )
+        self.assertEqual(next_daily, "2026-12-12T06:01:00Z")
+
+        # Tras dispararse en ventana (07:01:12 CET = 06:01:12Z), el siguiente es al día siguiente a las 06:01:00Z exactas
+        now_winter_morning = datetime(2026, 12, 12, 6, 1, 12, tzinfo=timezone.utc)
+        next_daily_after = compute_next_scheduled_run(
+            "2026-09-02T05:01:00Z", "days", 1, now_dt=now_winter_morning
+        )
+        self.assertEqual(next_daily_after, "2026-12-13T06:01:00Z")
+
+        # 2. Horario anclado (cada 3h desde 10:12:00Z -> siempre en :12:00Z)
+        next_hourly = compute_next_scheduled_run(
+            "2026-08-28T10:12:00Z", "hours", 3, now_dt=now_winter_afternoon
+        )
+        self.assertEqual(next_hourly, "2026-12-11T19:12:00Z")
+
+        # 3. 'once' devuelve None
+        self.assertIsNone(compute_next_scheduled_run("2026-12-11T06:01:00Z", "once", 1, now_dt=now_winter_afternoon))
+
+        # 4. Ventana expirada (>30 min vencido -> True en recurrentes, False dentro de ventana o en 'once')
+        self.assertTrue(is_scheduled_run_expired("2026-12-11T06:01:00Z", "days", now_dt=now_winter_afternoon, max_delay_minutes=30))
+        self.assertFalse(is_scheduled_run_expired("2026-12-11T18:20:00Z", "days", now_dt=now_winter_afternoon, max_delay_minutes=30))
+        self.assertFalse(is_scheduled_run_expired("2026-12-11T06:01:00Z", "once", now_dt=now_winter_afternoon, max_delay_minutes=30))
+
+        # 5. reschedule_scheduled_message no modifica last_sent_at
+        msg_id = self.db.create_scheduled_message(
+            message="/boletin matutino",
+            channels=[6],
+            period_type="days",
+            period_value=1,
+            start_at="2026-09-02T05:01:00Z",
+            enabled=1,
+        )
+        before = self.db.get_scheduled_message(msg_id)
+        self.db.reschedule_scheduled_message(msg_id, "2026-12-12T06:01:00Z")
+        after = self.db.get_scheduled_message(msg_id)
+        self.assertEqual(after["next_run_at"], "2026-12-12T06:01:00Z")
+        self.assertEqual(after["last_sent_at"], before["last_sent_at"])
+        self.db.delete_scheduled_message(msg_id)
+
     def test_estado_and_stats_channel_restriction(self):
         mock_if = MockInterface()
 

@@ -2749,6 +2749,15 @@ class Database:
                 )
             conn.commit()
 
+    def reschedule_scheduled_message(self, msg_id: int, next_run_at: Optional[str]) -> None:
+        """Reprograma next_run_at sin alterar last_sent_at (para saltos por ventana expirada)."""
+        with closing(self._connect()) as conn:
+            conn.execute(
+                "UPDATE scheduled_messages SET next_run_at = ? WHERE id = ?",
+                (next_run_at, int(msg_id)),
+            )
+            conn.commit()
+
     # ---------- NODOS BLOQUEADOS Y ANTI-ABUSO (MÓDULO 06) ----------
     def get_blocked_nodes(self, active_only: bool = True) -> List[Dict[str, Any]]:
         """Devuelve los nodos bloqueados (con soporte de expiración automática)."""

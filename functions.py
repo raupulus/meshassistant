@@ -545,3 +545,96 @@ def get_base_node_identifiers() -> list[str]:
     except Exception:
         pass
     return ids
+
+
+def compute_next_scheduled_run(
+    start_at: Optional[str],
+    period_type: str,
+    period_value: int,
+    now_dt: Optional[datetime] = None,
+) -> Optional[str]:
+    """Calcula el próximo next_run_at (ISO UTC) anclado a start_at para evitar deriva horaria.
+
+    - 'once': devuelve None (un solo envío).
+    - 'days': conserva la hora local (Europe/Madrid) de start_at incluso tras cambios DST
+      verano/invierno, avanzando en múltiplos exactos de period_value días hasta superar now_dt.
+    - 'hours': avanza en múltiplos exactos de period_value horas desde start_at hasta superar now_dt.
+    """
+    from datetime import timedelta
+
+    p_type = (period_type or '').strip().lower()
+    if p_type == 'once':
+        return None
+
+    ref_now = now_dt or now_utc()
+    if ref_now.tzinfo is None:
+        ref_now = ref_now.replace(tzinfo=timezone.utc)
+    else:
+        ref_now = ref_now.astimezone(timezone.utc)
+
+    p_val = max(1, int(period_value or 1))
+    anchor_utc = parse_iso_to_utc(str(start_at)) if start_at else None
+    if anchor_utc is None:
+        anchor_utc = ref_now
+
+    if p_type == 'days':
+        anchor_local = anchor_utc.astimezone(MADRID_TZ)
+        now_local = ref_now.astimezone(MADRID_TZ)
+        if anchor_local > now_local:
+            return anchor_local.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+        days_diff = (now_local.date() - anchor_local.date()).days
+        steps = max(0, days_diff // p_val)
+        cand_date = anchor_local.date() + timedelta(days=steps * p_val)
+        cand_local = datetime(
+            cand_date.year, cand_date.month, cand_date.day,
+            anchor_local.hour, anchor_local.minute, anchor_local.second,
+            tzinfo=MADRID_TZ,
+        )
+        while cand_local <= now_local:
+            cand_date = cand_date + timedelta(days=p_val)
+            cand_local = datetime(
+                cand_date.year, cand_date.month, cand_date.day,
+                anchor_local.hour, anchor_local.minute, anchor_local.second,
+                tzinfo=MADRID_TZ,
+            )
+        return cand_local.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+    if p_type == 'hours':
+        if anchor_utc > ref_now:
+            return anchor_utc.strftime("%Y-%m-%dT%H:%M:%SZ")
+        step_secs = p_val * 3600
+        elapsed_secs = int((ref_now - anchor_utc).total_seconds())
+        steps = (elapsed_secs // step_secs) + 1
+        cand_utc = anchor_utc + timedelta(seconds=steps * step_secs)
+        return cand_utc.strftime("%Y-%m-%dT%H:%M:%SZ")
+
+    return None
+
+
+def is_scheduled_run_expired(
+    next_run_at: Optional[str],
+    period_type: str,
+    now_dt: Optional[datetime] = None,
+    max_delay_minutes: int = 30,
+) -> bool:
+    """Devuelve True si un disparo recurrente venció hace más de max_delay_minutes.
+
+    Evita que tras un apagón o desconexión prolongada se publiquen mensajes recurrentes
+    (ej. un Boletín Matinal) fuera de su franja horaria.
+    """
+    p_type = (period_type or '').strip().lower()
+    if p_type not in ('hours', 'days'):
+        return False
+    if not next_run_at or max_delay_minutes <= 0:
+        return False
+    scheduled_dt = parse_iso_to_utc(str(next_run_at))
+    if scheduled_dt is None:
+        return False
+    ref_now = now_dt or now_utc()
+    if ref_now.tzinfo is None:
+        ref_now = ref_now.replace(tzinfo=timezone.utc)
+    else:
+        ref_now = ref_now.astimezone(timezone.utc)
+    return (ref_now - scheduled_dt).total_seconds() > (max_delay_minutes * 60)
+
