@@ -25,19 +25,35 @@ def weather_callback(interface, args, msg, metadata):
             return
         # Intento on-demand si no hay en BD
         try:
-            station_id = getattr(aemet, 'observation_station', '5972X')
-            obs_data = aemet.fetch_station_observation(station_id=station_id)
-            if obs_data:
-                summary_obs = aemet.format_station_observation(obs_data)
-                if summary_obs:
-                    db.aemet_observation_insert(
-                        station_id=station_id,
-                        station_name="Cádiz/Costa",
-                        data_json=obs_data,
-                        summary=summary_obs,
-                    )
-                    reply_long(interface, metadata, summary_obs)
-                    return
+            from Models.OfficialWeatherClient import OfficialWeatherClient, is_official_weather_api_enabled
+            if is_official_weather_api_enabled():
+                client = OfficialWeatherClient(timeout=5)
+                api_data = client.fetch_city(sections=['observation'])
+                if api_data:
+                    st_id, st_name, obs_json, summary_obs = OfficialWeatherClient.adapt_observation(api_data)
+                    if st_id and summary_obs:
+                        db.aemet_observation_insert(
+                            station_id=st_id,
+                            station_name=st_name or "Estación",
+                            data_json=obs_json,
+                            summary=summary_obs,
+                        )
+                        reply_long(interface, metadata, summary_obs)
+                        return
+            else:
+                station_id = getattr(aemet, 'observation_station', '5972X')
+                obs_data = aemet.fetch_station_observation(station_id=station_id)
+                if obs_data:
+                    summary_obs = aemet.format_station_observation(obs_data)
+                    if summary_obs:
+                        db.aemet_observation_insert(
+                            station_id=station_id,
+                            station_name="Cádiz/Costa",
+                            data_json=obs_data,
+                            summary=summary_obs,
+                        )
+                        reply_long(interface, metadata, summary_obs)
+                        return
         except Exception as e:
             log_p(f"Error consulta estación meteorológica: {e}", level="WARN")
 
@@ -88,40 +104,60 @@ def weather_callback(interface, args, msg, metadata):
     # Fetch on-the-fly si no hay datos o están desactualizados
     if not record or not record.get('content') or is_old:
         try:
-            if requested_province_code:
-                aemet.province = requested_province_name
-            
-            text = aemet.fetch_province_forecast('hoy')
-            if text:
-                db.aemet_weather_insert(
-                    scope='province',
-                    content=text,
-                    province=aemet.province,
-                    province_code=aemet.province_code(),
-                    day='hoy',
-                    data_raw=text
-                )
-                record = db.aemet_weather_get_latest(province_code=aemet.province_code())
-                is_old = False
-
-            # Intentar obtener predicción multi-día de la capital para enriquecer tablas del panel web
-            try:
-                city_code = aemet.resolve_city_code()
-                if city_code:
-                    daily_data = aemet.fetch_daily_forecast(city_code=city_code)
-                    if daily_data:
-                        sum_3d = aemet.format_daily_forecast(daily_data, days=3)
-                        sum_7d = aemet.format_daily_forecast(daily_data, days=7)
-                        db.aemet_forecast_daily_insert(
-                            city_code=city_code,
-                            city_name=requested_province_name,
-                            province=aemet.province or requested_province_name,
-                            data_json=daily_data,
-                            summary_3d=sum_3d,
-                            summary_7d=sum_7d,
+            from Models.OfficialWeatherClient import OfficialWeatherClient, is_official_weather_api_enabled
+            if is_official_weather_api_enabled():
+                client = OfficialWeatherClient(timeout=5)
+                nar = client.fetch_province_narrative(requested_province_code or requested_province_name)
+                if nar and isinstance(nar.get('today'), dict) and nar['today'].get('text'):
+                    p_name = nar.get('province_name') or requested_province_name
+                    p_code = nar.get('province_code') or requested_province_code
+                    cleaned = OfficialWeatherClient.clean_narrative_text(nar['today']['text'], p_name)
+                    if cleaned:
+                        db.aemet_weather_insert(
+                            scope='province',
+                            content=cleaned,
+                            province=p_name,
+                            province_code=p_code,
+                            day='hoy',
+                            data_raw=nar['today']['text'],
                         )
-            except Exception as e_daily:
-                log_p(f"Error fetching daily forecast for {requested_province_name}: {e_daily}", level="DEBUG")
+                        record = db.aemet_weather_get_latest(province_code=p_code)
+                        is_old = False
+            else:
+                if requested_province_code:
+                    aemet.province = requested_province_name
+
+                text = aemet.fetch_province_forecast('hoy')
+                if text:
+                    db.aemet_weather_insert(
+                        scope='province',
+                        content=text,
+                        province=aemet.province,
+                        province_code=aemet.province_code(),
+                        day='hoy',
+                        data_raw=text
+                    )
+                    record = db.aemet_weather_get_latest(province_code=aemet.province_code())
+                    is_old = False
+
+                # Intentar obtener predicción multi-día de la capital para enriquecer tablas del panel web
+                try:
+                    city_code = aemet.resolve_city_code()
+                    if city_code:
+                        daily_data = aemet.fetch_daily_forecast(city_code=city_code)
+                        if daily_data:
+                            sum_3d = aemet.format_daily_forecast(daily_data, days=3)
+                            sum_7d = aemet.format_daily_forecast(daily_data, days=7)
+                            db.aemet_forecast_daily_insert(
+                                city_code=city_code,
+                                city_name=requested_province_name,
+                                province=aemet.province or requested_province_name,
+                                data_json=daily_data,
+                                summary_3d=sum_3d,
+                                summary_7d=sum_7d,
+                            )
+                except Exception as e_daily:
+                    log_p(f"Error fetching daily forecast for {requested_province_name}: {e_daily}", level="DEBUG")
         except Exception as e:
             log_p(f"Error fetching clima on the fly: {e}", level="WARN")
 

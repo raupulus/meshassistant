@@ -82,17 +82,32 @@ def prevision_callback(interface, args, msg, metadata):
         if not text:
             # Fallback on-demand con timeout defensivo
             try:
-                data_h = aemet.fetch_hourly_forecast()
-                if data_h:
-                    text = aemet.format_hourly_forecast(data_h, hours=hours)
-                    summary_24h = aemet.format_hourly_forecast(data_h, hours=12)
-                    db.aemet_forecast_hourly_insert(
-                        city_code=aemet.resolve_city_code() or '11016',
-                        city_name=aemet.city or 'Chipiona',
-                        province=aemet.province or 'Cádiz',
-                        data_json=data_h,
-                        summary_24h=summary_24h,
-                    )
+                from Models.OfficialWeatherClient import OfficialWeatherClient, is_official_weather_api_enabled
+                if is_official_weather_api_enabled():
+                    api_data = OfficialWeatherClient(timeout=5).fetch_city(sections=['hourly_forecast'])
+                    if api_data:
+                        h_json, summary_24h = OfficialWeatherClient.adapt_hourly_forecast(api_data)
+                        if h_json:
+                            text = aemet.format_hourly_forecast(h_json, hours=hours)
+                            db.aemet_forecast_hourly_insert(
+                                city_code=str(api_data.get('aemet_code') or '11016'),
+                                city_name=(api_data.get('municipality') or 'Chipiona').split('(')[0].strip(),
+                                province=str(api_data.get('province') or 'Cádiz'),
+                                data_json=h_json,
+                                summary_24h=summary_24h,
+                            )
+                else:
+                    data_h = aemet.fetch_hourly_forecast()
+                    if data_h:
+                        text = aemet.format_hourly_forecast(data_h, hours=hours)
+                        summary_24h = aemet.format_hourly_forecast(data_h, hours=12)
+                        db.aemet_forecast_hourly_insert(
+                            city_code=aemet.resolve_city_code() or '11016',
+                            city_name=aemet.city or 'Chipiona',
+                            province=aemet.province or 'Cádiz',
+                            data_json=data_h,
+                            summary_24h=summary_24h,
+                        )
             except Exception as e:
                 log_p(f"Error previsión horaria on-demand: {e}", level="WARN")
 
@@ -111,17 +126,33 @@ def prevision_callback(interface, args, msg, metadata):
         if not text:
             # Fallback on-demand
             try:
-                data_d = aemet.fetch_daily_forecast()
-                if data_d:
-                    text = aemet.format_tomorrow_forecast(data_d)
-                    db.aemet_forecast_daily_insert(
-                        city_code=aemet.resolve_city_code() or '11016',
-                        city_name=aemet.city or 'Chipiona',
-                        province=aemet.province or 'Cádiz',
-                        data_json=data_d,
-                        summary_3d=aemet.format_daily_forecast(data_d, days=3),
-                        summary_7d=aemet.format_daily_forecast(data_d, days=7),
-                    )
+                from Models.OfficialWeatherClient import OfficialWeatherClient, is_official_weather_api_enabled
+                if is_official_weather_api_enabled():
+                    api_data = OfficialWeatherClient(timeout=5).fetch_city(sections=['daily_forecast'])
+                    if api_data:
+                        d_json, sum_3d, sum_7d = OfficialWeatherClient.adapt_daily_forecast(api_data)
+                        if d_json:
+                            text = aemet.format_tomorrow_forecast(d_json)
+                            db.aemet_forecast_daily_insert(
+                                city_code=str(api_data.get('aemet_code') or '11016'),
+                                city_name=(api_data.get('municipality') or 'Chipiona').split('(')[0].strip(),
+                                province=str(api_data.get('province') or 'Cádiz'),
+                                data_json=d_json,
+                                summary_3d=sum_3d,
+                                summary_7d=sum_7d,
+                            )
+                else:
+                    data_d = aemet.fetch_daily_forecast()
+                    if data_d:
+                        text = aemet.format_tomorrow_forecast(data_d)
+                        db.aemet_forecast_daily_insert(
+                            city_code=aemet.resolve_city_code() or '11016',
+                            city_name=aemet.city or 'Chipiona',
+                            province=aemet.province or 'Cádiz',
+                            data_json=data_d,
+                            summary_3d=aemet.format_daily_forecast(data_d, days=3),
+                            summary_7d=aemet.format_daily_forecast(data_d, days=7),
+                        )
             except Exception as e:
                 log_p(f"Error previsión mañana on-demand: {e}", level="WARN")
 
@@ -135,17 +166,33 @@ def prevision_callback(interface, args, msg, metadata):
         if not text:
             # Fallback on-demand
             try:
-                data_d = aemet.fetch_daily_forecast()
-                if data_d:
-                    text = aemet.format_daily_forecast(data_d, days=days)
-                    db.aemet_forecast_daily_insert(
-                        city_code=aemet.resolve_city_code() or '11016',
-                        city_name=aemet.city or 'Chipiona',
-                        province=aemet.province or 'Cádiz',
-                        data_json=data_d,
-                        summary_3d=aemet.format_daily_forecast(data_d, days=3),
-                        summary_7d=aemet.format_daily_forecast(data_d, days=7),
-                    )
+                from Models.OfficialWeatherClient import OfficialWeatherClient, is_official_weather_api_enabled
+                if is_official_weather_api_enabled():
+                    api_data = OfficialWeatherClient(timeout=5).fetch_city(sections=['daily_forecast'])
+                    if api_data:
+                        d_json, sum_3d, sum_7d = OfficialWeatherClient.adapt_daily_forecast(api_data)
+                        if d_json:
+                            text = aemet.format_daily_forecast(d_json, days=days)
+                            db.aemet_forecast_daily_insert(
+                                city_code=str(api_data.get('aemet_code') or '11016'),
+                                city_name=(api_data.get('municipality') or 'Chipiona').split('(')[0].strip(),
+                                province=str(api_data.get('province') or 'Cádiz'),
+                                data_json=d_json,
+                                summary_3d=sum_3d,
+                                summary_7d=sum_7d,
+                            )
+                else:
+                    data_d = aemet.fetch_daily_forecast()
+                    if data_d:
+                        text = aemet.format_daily_forecast(data_d, days=days)
+                        db.aemet_forecast_daily_insert(
+                            city_code=aemet.resolve_city_code() or '11016',
+                            city_name=aemet.city or 'Chipiona',
+                            province=aemet.province or 'Cádiz',
+                            data_json=data_d,
+                            summary_3d=aemet.format_daily_forecast(data_d, days=3),
+                            summary_7d=aemet.format_daily_forecast(data_d, days=7),
+                        )
             except Exception as e:
                 log_p(f"Error previsión multi-día on-demand: {e}", level="WARN")
 

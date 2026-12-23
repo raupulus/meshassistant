@@ -18,21 +18,36 @@ def marea_callback(interface, args, msg, metadata):
             return
         # Intento on-demand si no hay en BD
         try:
-            from Models.Aemet import Aemet
-            aemet = Aemet()
-            costa_code = getattr(aemet, 'maritime_coast_code', '42')
-            mar_data = aemet.fetch_maritime_coastal(costa_code=costa_code)
-            if mar_data:
-                summary_mar = aemet.format_maritime_coastal(mar_data)
-                if summary_mar:
-                    db.aemet_maritime_insert(
-                        costa_code=costa_code,
-                        costa_name="Costa Andalucía Occidental / Cádiz",
-                        data_json=mar_data,
-                        summary=summary_mar,
-                    )
-                    reply_long(interface, metadata, summary_mar)
-                    return
+            from Models.OfficialWeatherClient import OfficialWeatherClient, is_official_weather_api_enabled
+            if is_official_weather_api_enabled():
+                api_data = OfficialWeatherClient(timeout=5).fetch_city(sections=['maritime'])
+                if api_data:
+                    c_code, c_name, mar_json, summary_mar = OfficialWeatherClient.adapt_maritime(api_data)
+                    if c_code and summary_mar:
+                        db.aemet_maritime_insert(
+                            costa_code=c_code,
+                            costa_name=c_name or "Costa",
+                            data_json=mar_json,
+                            summary=summary_mar,
+                        )
+                        reply_long(interface, metadata, summary_mar)
+                        return
+            else:
+                from Models.Aemet import Aemet
+                aemet = Aemet()
+                costa_code = getattr(aemet, 'maritime_coast_code', '42')
+                mar_data = aemet.fetch_maritime_coastal(costa_code=costa_code)
+                if mar_data:
+                    summary_mar = aemet.format_maritime_coastal(mar_data)
+                    if summary_mar:
+                        db.aemet_maritime_insert(
+                            costa_code=costa_code,
+                            costa_name="Costa Andalucía Occidental / Cádiz",
+                            data_json=mar_data,
+                            summary=summary_mar,
+                        )
+                        reply_long(interface, metadata, summary_mar)
+                        return
         except Exception as e:
             log_p(f"Error consultando boletín costero on-demand: {e}", level="WARN")
 
@@ -99,22 +114,42 @@ def marea_callback(interface, args, msg, metadata):
                     pass
 
             # timeout bajo (4s): se ejecuta dentro del callback de recepción
-            result = compute_tides(days=2, allow_network=allow_net, timeout=4.0)
-            if allow_net:
-                db.set_task_run('marea_ondemand')  # marca el intento (éxito o no)
+            from Models.OfficialWeatherClient import OfficialWeatherClient, is_official_weather_api_enabled
+            used_official = False
+            if allow_net and is_official_weather_api_enabled():
+                api_data = OfficialWeatherClient(timeout=4.0).fetch_city(sections=['tides'])
+                if api_data:
+                    t_loc, t_src, t_ext = OfficialWeatherClient.adapt_tides(api_data)
+                    if t_ext:
+                        extremes = _parse(t_ext)
+                        source = t_src
+                        approximate = False
+                        name = t_loc or name
+                        upcoming = next_extremes(extremes, count=4)
+                        db.set_task_run('marea_ondemand')
+                        try:
+                            db.tides_insert(location=name, source=source, approximate=False, extremes=t_ext)
+                        except Exception:
+                            pass
+                        used_official = True
 
-            extremes = result.get('extremes') or []
-            source = result.get('source')
-            approximate = bool(result.get('approximate'))
-            name = result.get('name') or name
-            upcoming = next_extremes(extremes, count=4)
-            # Cachear si es fuente real
-            if extremes and not approximate:
-                try:
-                    db.tides_insert(location=name, source=source,
-                                    approximate=False, extremes=extremes)
-                except Exception:
-                    pass
+            if not used_official:
+                result = compute_tides(days=2, allow_network=(allow_net and not is_official_weather_api_enabled()), timeout=4.0)
+                if allow_net:
+                    db.set_task_run('marea_ondemand')  # marca el intento (éxito o no)
+
+                extremes = result.get('extremes') or []
+                source = result.get('source')
+                approximate = bool(result.get('approximate'))
+                name = result.get('name') or name
+                upcoming = next_extremes(extremes, count=4)
+                # Cachear si es fuente real
+                if extremes and not approximate:
+                    try:
+                        db.tides_insert(location=name, source=source,
+                                        approximate=False, extremes=extremes)
+                    except Exception:
+                        pass
         except Exception as e:
             interface.reply_to_message(f'No se pudo calcular la marea: {e}', metadata)
             return

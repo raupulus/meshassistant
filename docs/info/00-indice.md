@@ -27,6 +27,7 @@ el [`README.md`](../../README.md) y para las normas de desarrollo el
 | 16 | [Pasarela Gateway](gateway/00-indice.md) | Pasarela WiFi en tiempo real (WebSockets / IPC / Contrato API). |
 | 17 | [Dashboard Web](web/00-indice.md) | Mini dashboard web 100% offline integrado en el puerto 8680. |
 | 18 | [Captura Selectiva](18-captura-selectiva.md) | Sniffer de paquetes LoRa, criterios de monitorización y visor Hex Dump. |
+| 19 | [API Propia de Clima](19-api-clima-propia.md) | Contrato genérico HTTP para centralizar meteorología, mareas y avisos vía `WEATHER_API_URL`. |
 
 ## Convenciones de la documentación
 

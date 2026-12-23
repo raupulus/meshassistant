@@ -23,7 +23,21 @@ CHISTES_URL_UPLOAD = 'https://tuweb/chiste/add'
 CHISTES_URL_DOWNLOAD = 'https://tuweb/chiste/get'
 CHISTES_EXCLUDE_GROUPS = [5]  # Excluye canal 'sos' (índice 5)
 
-## Aemet, habilitado solo si tiene API key
+## API propia centralizada de meteorología y mareas (opcional).
+## Si WEATHER_API_ENABLED = True y se definen URL y TOKEN, el bot obtiene observación,
+## avisos, previsión diaria/horaria, boletín marítimo, mareas y narrativas provinciales
+## desde tu propio servidor sin necesitar AEMET_API_KEY en la Raspberry Pi.
+## Contrato genérico documentado en docs/info/19-api-clima-propia.md
+WEATHER_API_ENABLED = False
+WEATHER_API_URL = ''              # Ej: 'https://tu-api.ejemplo.com/api/v2/weather-station-official'
+WEATHER_API_TOKEN = ''            # Bearer token de lectura (ability: weatherstation:read)
+WEATHER_API_CITY = 'chipiona'     # Slug de ciudad/municipio configurado en tu API
+WEATHER_API_PROVINCE = 'cadiz'    # Slug de provincia por defecto
+WEATHER_API_TIMEOUT = 15          # Timeout HTTP en segundos
+WEATHER_API_FAST_SYNC_MIN = 30    # Cadencia (min) para observación + avisos (?sections=observation,warnings)
+WEATHER_API_FULL_SYNC_MIN = 180   # Cadencia (min) para parte completo + narrativas provinciales
+
+## Aemet, habilitado solo si tiene API key (fallback clásico si WEATHER_API_ENABLED = False)
 AEMET_API_KEY = ''
 AEMET_CHANNELS = [6]
 AEMET_PROVINCE = 'Cadiz' # Provincia para la predicción/avisos (nombre o código INE 2 dígitos)

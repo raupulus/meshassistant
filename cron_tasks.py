@@ -956,23 +956,211 @@ def tides_fetch() -> None:
         db.set_task_run(task_name)
 
 
+def _persist_official_weather_sections(db: Database, api_data: dict, province_default: str = 'Cadiz') -> None:
+    """Persiste en SQLite los bloques presentes en una respuesta de OfficialWeatherClient."""
+    from Models.OfficialWeatherClient import OfficialWeatherClient, format_warning_for_storage
+
+    city_code = str(api_data.get('aemet_code') or getattr(env, 'AEMET_CITY_CODE', '11016') or '11016')
+    city_name = (api_data.get('municipality') or getattr(env, 'AEMET_CITY', 'Chipiona') or 'Chipiona').split('(')[0].strip()
+    province = str(api_data.get('province') or province_default or 'Cadiz')
+    province_code = str(api_data.get('province_code') or '11')
+
+    # 1) Observación real de estación
+    if 'observation' in api_data and api_data.get('observation'):
+        st_id, st_name, obs_json, obs_sum = OfficialWeatherClient.adapt_observation(api_data)
+        if st_id and obs_sum:
+            db.aemet_observation_insert(
+                station_id=st_id,
+                station_name=st_name or 'Estación',
+                data_json=obs_json,
+                summary=obs_sum,
+            )
+            log_p(f"[cron] weather_api: observación guardada ({st_name} {st_id})")
+
+    # 2) Avisos adversos CAP vigentes
+    if 'warnings' in api_data and isinstance(api_data.get('warnings'), list):
+        ins = 0
+        ign = 0
+        for w in api_data['warnings']:
+            alert_text, pub_text = format_warning_for_storage(w)
+            if not alert_text and not pub_text:
+                ign += 1
+                continue
+            if db.aemet_insert_alert(province_default, alert_text or pub_text, pub_text) is not None:
+                ins += 1
+            else:
+                ign += 1
+        if ins > 0 or len(api_data['warnings']) > 0:
+            log_p(f"[cron] weather_api: avisos procesados (insertados={ins}, ignorados/dup={ign})")
+
+    # 3) Predicción diaria (7 días)
+    if 'daily_forecast' in api_data and api_data.get('daily_forecast'):
+        d_json, sum_3d, sum_7d = OfficialWeatherClient.adapt_daily_forecast(api_data)
+        if d_json:
+            db.aemet_forecast_daily_insert(
+                city_code=city_code,
+                city_name=city_name,
+                province=province,
+                data_json=d_json,
+                summary_3d=sum_3d,
+                summary_7d=sum_7d,
+            )
+            log_p(f"[cron] weather_api: predicción diaria 7d guardada ({city_name})")
+
+    # 4) Predicción horaria (24h)
+    if 'hourly_forecast' in api_data and api_data.get('hourly_forecast'):
+        h_json, sum_24h = OfficialWeatherClient.adapt_hourly_forecast(api_data)
+        if h_json:
+            db.aemet_forecast_hourly_insert(
+                city_code=city_code,
+                city_name=city_name,
+                province=province,
+                data_json=h_json,
+                summary_24h=sum_24h,
+            )
+            log_p(f"[cron] weather_api: predicción horaria 24h guardada ({city_name})")
+
+    # 5) Boletín marítimo costero
+    if 'maritime' in api_data and api_data.get('maritime'):
+        c_code, c_name, m_json, m_sum = OfficialWeatherClient.adapt_maritime(api_data)
+        if c_code and m_sum:
+            db.aemet_maritime_insert(
+                costa_code=c_code,
+                costa_name=c_name or 'Costa',
+                data_json=m_json,
+                summary=m_sum,
+            )
+            log_p(f"[cron] weather_api: boletín marítimo guardado (costa {c_code})")
+
+    # 6) Mareas (events + upcoming_events)
+    if 'tides' in api_data and api_data.get('tides'):
+        t_loc, t_src, t_ext = OfficialWeatherClient.adapt_tides(api_data)
+        if t_ext:
+            db.tides_insert(
+                location=t_loc,
+                source=t_src,
+                approximate=False,
+                extremes=t_ext,
+            )
+            log_p(f"[cron] weather_api: mareas guardadas ({t_loc}, extremos={len(t_ext)})")
+
+    # 7) Narrativa provincial (hoy y mañana)
+    nar = api_data.get('narrative')
+    if isinstance(nar, dict):
+        p_code = str(nar.get('province_code') or province_code)
+        p_name = str(nar.get('province_name') or province)
+        for key_api, day_db in (('today', 'hoy'), ('tomorrow', 'manana')):
+            blk = nar.get(key_api)
+            if isinstance(blk, dict) and blk.get('text'):
+                cleaned = OfficialWeatherClient.clean_narrative_text(blk.get('text'), p_name)
+                if cleaned:
+                    db.aemet_weather_insert(
+                        scope='province',
+                        content=cleaned,
+                        province=p_name,
+                        province_code=p_code,
+                        day=day_db,
+                        data_raw=blk.get('text'),
+                    )
+
+
+def sync_official_weather_api() -> None:
+    """Sincroniza clima, avisos, mareas y narrativas desde la API propia configurada en env.py.
+
+    - Sincronización rápida (cada WEATHER_API_FAST_SYNC_MIN, def. 30 min): observation + warnings.
+    - Sincronización completa (cada WEATHER_API_FULL_SYNC_MIN, def. 180 min): parte completo +
+      narrativas de todas las provincias de Andalucía.
+    """
+    from Models.OfficialWeatherClient import OfficialWeatherClient, is_official_weather_api_enabled
+
+    if not is_official_weather_api_enabled():
+        return
+
+    db = Database()
+    fast_min = int(getattr(env, 'WEATHER_API_FAST_SYNC_MIN', 30) or 30)
+    full_min = int(getattr(env, 'WEATHER_API_FULL_SYNC_MIN', 180) or 180)
+    province_default = str(getattr(env, 'AEMET_PROVINCE', 'Cadiz') or 'Cadiz')
+
+    need_full = _should_run(db, 'weather_api_full_sync', full_min)
+    need_fast = _should_run(db, 'weather_api_fast_sync', fast_min)
+
+    if not need_full and not need_fast:
+        log_p(f"[cron] weather_api: omitido (cooldown fast={fast_min}m, full={full_min}m)")
+        return
+
+    client = OfficialWeatherClient()
+
+    if need_full:
+        try:
+            full_data = client.fetch_city()
+            if full_data:
+                _persist_official_weather_sections(db, full_data, province_default=province_default)
+                db.set_task_run('weather_api_full_sync')
+                db.set_task_run('weather_api_fast_sync')
+
+            # Sincronizar también las narrativas de todas las provincias andaluzas (1 sola petición)
+            narratives = client.fetch_all_narratives()
+            if narratives:
+                saved_provs = 0
+                for item in narratives:
+                    if not isinstance(item, dict):
+                        continue
+                    p_code = str(item.get('province_code') or '').strip()
+                    p_name = str(item.get('province_name') or item.get('province_slug') or '').strip()
+                    for key_api, day_db in (('today', 'hoy'), ('tomorrow', 'manana')):
+                        blk = item.get(key_api)
+                        if isinstance(blk, dict) and blk.get('text'):
+                            cleaned = OfficialWeatherClient.clean_narrative_text(blk.get('text'), p_name)
+                            if cleaned:
+                                db.aemet_weather_insert(
+                                    scope='province',
+                                    content=cleaned,
+                                    province=p_name,
+                                    province_code=p_code,
+                                    day=day_db,
+                                    data_raw=blk.get('text'),
+                                )
+                                if day_db == 'hoy':
+                                    saved_provs += 1
+                log_p(f"[cron] weather_api: narrativas provinciales sincronizadas ({saved_provs} provincias)")
+        except Exception as e:
+            log_p(f"[cron] weather_api: error en full_sync: {e}", level="WARN")
+        return
+
+    if need_fast:
+        try:
+            fast_data = client.fetch_city(sections=['observation', 'warnings'])
+            if fast_data:
+                _persist_official_weather_sections(db, fast_data, province_default=province_default)
+                db.set_task_run('weather_api_fast_sync')
+        except Exception as e:
+            log_p(f"[cron] weather_api: error en fast_sync: {e}", level="WARN")
+
+
 def run_all():
     """Ejecuta todas las tareas con sus restricciones.
 
     Pensado para llamarse desde cron cada minuto.
     """
+    from Models.OfficialWeatherClient import is_official_weather_api_enabled
+
     log_p("[cron] run_all: inicio")
     chiste_upload()
     chiste_download()
     send_trace()
     request_router_telemetry()
-    check_aemet_key_expiry()
-    check_aemet()
-    weather_aemet()
-    weather_forecast_aemet()
-    maritime_aemet()
-    observation_aemet()
-    tides_fetch()
+
+    if is_official_weather_api_enabled():
+        sync_official_weather_api()
+    else:
+        check_aemet_key_expiry()
+        check_aemet()
+        weather_aemet()
+        weather_forecast_aemet()
+        maritime_aemet()
+        observation_aemet()
+        tides_fetch()
+
     encuestas_expire()
     log_p("[cron] run_all: fin")
 

@@ -1304,6 +1304,15 @@ class Database:
             if nivel.lower() == 'verde' or 'nivel verde' in event.lower() or 'nivel verde' in headline.lower():
                 return None, None
 
+            # Descartar avisos ya caducados
+            if expires:
+                try:
+                    exp_dt = parse_iso_to_utc(expires)
+                    if exp_dt and exp_dt <= now_utc():
+                        return None, None
+                except Exception:
+                    pass
+
             # Componer textos
             parts_short: list[str] = []
             if headline:
@@ -1330,7 +1339,7 @@ class Database:
 
             parts_pub: list[str] = []
             if event:
-                if nivel:
+                if nivel and nivel.lower() not in event.lower():
                     parts_pub.append(f"{event} ({nivel})")
                 else:
                     parts_pub.append(event)
@@ -1371,6 +1380,15 @@ class Database:
             )
             row = cur.fetchone()
             return dict(row) if row else None
+
+    def aemet_get_all_unpublished(self, limit: int = 20) -> List[Dict[str, Any]]:
+        """Devuelve todas las alertas pendientes de publicar ordenadas de más antigua a más reciente."""
+        with closing(self._connect()) as conn:
+            cur = conn.execute(
+                'SELECT id, province, data_raw, message, created_at FROM aemet WHERE published = 0 ORDER BY created_at ASC, id ASC LIMIT ?',
+                (int(limit),),
+            )
+            return [dict(r) for r in cur.fetchall()]
 
     def aemet_get_best_unpublished(self) -> Optional[Dict[str, Any]]:
         """Obtiene la alerta pendiente más relevante por gravedad (Rojo > Naranja > Amarillo) o más reciente."""

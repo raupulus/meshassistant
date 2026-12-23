@@ -218,34 +218,32 @@ def loop():
             except (Exception, SystemExit) as e:
                 log_p(f"[outbox] Error procesando mensaje saliente: {e}", level="WARN")
 
-            # Publicación de alertas AEMET (si hay API key y dentro de ventana horaria)
+            # Publicación de alertas AEMET (si hay API propia o API key AEMET, y dentro de ventana horaria)
             try:
-                if getattr(__import__('env'), 'AEMET_API_KEY', None):
+                from Models.OfficialWeatherClient import is_official_weather_api_enabled, compact_alerts_for_radio
+                if getattr(__import__('env'), 'AEMET_API_KEY', None) or is_official_weather_api_enabled():
                     now_hour = now_madrid().hour
                     if aemet.is_within_hour_window(now_hour):
                         target_channels = aemet.channels or []
                         if target_channels:
-                            # Procesar todas las alertas pendientes nuevas/distintas
-                            while True:
-                                candidate = db.aemet_get_next_unpublished()
-                                if not candidate:
-                                    break
-
-                                # Si ya se ha emitido una alerta con el mismo fenómeno hoy en esa provincia,
-                                # marcarla como publicada y saltarla sin re-emitir duplicados
-                                if db.aemet_is_same_alert_published_today(candidate.get('data_raw', ''), candidate.get('province')):
+                            # Procesar las alertas pendientes en bloque compacto (agrupando zonas/tramos contiguos)
+                            pending_alerts = db.aemet_get_all_unpublished(limit=20)
+                            fresh_alerts = []
+                            for candidate in pending_alerts:
+                                if db.aemet_is_same_alert_published_today(
+                                    candidate.get('data_raw', ''),
+                                    candidate.get('province'),
+                                ):
                                     db.aemet_mark_published(candidate['id'])
                                     continue
+                                fresh_alerts.append(candidate)
 
-                                # Alerta nueva/diferente encontrada -> emitirla inmediatamente
-                                raw_msg = (candidate.get('message') or candidate.get('data_raw') or '').strip()
-                                base_text = sanitize_text(raw_msg)
+                            if fresh_alerts:
+                                from functions import split_messages, MESH_MAX_BYTES, MESH_MAX_PARTS
 
                                 def build_aemet_messages(text: str) -> list[str]:
                                     # Mensajería Meshtastic: máx 200 caracteres por mensaje.
                                     # Hasta 3 partes con cabecera 'AEMET i/n:'.
-                                    from functions import split_messages, MESH_MAX_BYTES, MESH_MAX_PARTS
-
                                     hdr_single = 'AEMET:'
                                     hdr_reserve = len('AEMET 3/3: ')
 
@@ -264,30 +262,37 @@ def loop():
                                     return [f"AEMET {i}/{n}: {c}"[:MESH_MAX_BYTES]
                                             for i, c in enumerate(chunks, start=1)]
 
-                                messages = build_aemet_messages(base_text)
-
-                                sent_any = False
-                                for ch_idx, ch in enumerate(target_channels):
-                                    part_ok = False
-                                    for idx, msg in enumerate(messages):
-                                        ok = interface.send(msg, dest='^all', channel=ch)
-                                        if ok:
-                                            part_ok = True
-                                        if idx < len(messages) - 1:
+                                compacted_texts = compact_alerts_for_radio(fresh_alerts)
+                                sent_any_batch = False
+                                for g_idx, raw_msg in enumerate(compacted_texts):
+                                    base_text = sanitize_text(raw_msg)
+                                    if not base_text:
+                                        continue
+                                    messages = build_aemet_messages(base_text)
+                                    sent_this = False
+                                    for ch_idx, ch in enumerate(target_channels):
+                                        part_ok = False
+                                        for idx, msg in enumerate(messages):
+                                            ok = interface.send(msg, dest='^all', channel=ch)
+                                            if ok:
+                                                part_ok = True
+                                            if idx < len(messages) - 1:
+                                                sleep(2.5)
+                                        if part_ok:
+                                            sent_this = True
+                                            db.set_task_run(f'aemet_publish_ch_{ch}')
+                                        if ch_idx < len(target_channels) - 1:
                                             sleep(2.5)
-                                    if part_ok:
-                                        sent_any = True
-                                        db.set_task_run(f'aemet_publish_ch_{ch}')
-                                    if ch_idx < len(target_channels) - 1:
-                                        sleep(2.5)
+                                    if sent_this:
+                                        sent_any_batch = True
+                                        if g_idx < len(compacted_texts) - 1:
+                                            sleep(3.0)
+                                    else:
+                                        break
 
-                                if sent_any:
-                                    db.aemet_mark_published(candidate['id'])
-                                    # Pausa breve de 3s entre alertas distintas consecutivas para no colisionar en radio
-                                    sleep(3.0)
-                                else:
-                                    # Si no se pudo enviar, salir del bucle para no bloquear el loop
-                                    break
+                                if sent_any_batch:
+                                    for candidate in fresh_alerts:
+                                        db.aemet_mark_published(candidate['id'])
             except Exception as e:
                 log_p(f"Error publicando alerta AEMET: {e}", level="WARN")
 
