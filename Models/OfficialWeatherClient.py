@@ -948,6 +948,91 @@ def format_earthquake_radio_alert(ev: Dict[str, Any], max_bytes: int = 200) -> s
     return msg
 
 
+def compact_earthquakes_for_radio(events: List[Dict[str, Any]], max_bytes: int = 200) -> str:
+    """Compacta uno o varios terremotos elegibles en un único mensaje LoRa (<= 200 bytes).
+
+    - Si llega 1 evento: devuelve `format_earthquake_radio_alert(ev)`.
+    - Si llegan varios en el mismo ciclo (enjambre / réplicas): destaca el de mayor magnitud
+      (desempatando por el más reciente) y resume el resto en el mismo paquete
+      (ej. '+2 más M3.5-3.8'), evitando ráfagas de mensajes en radio.
+    """
+    if not events:
+        return ""
+    if len(events) == 1:
+        return format_earthquake_radio_alert(events[0], max_bytes=max_bytes)
+
+    def _sort_key(e: Dict[str, Any]) -> Tuple[float, str]:
+        try:
+            m = float(e.get("magnitude") or 0.0)
+        except (TypeError, ValueError):
+            m = 0.0
+        return (m, str(e.get("occurred_at") or ""))
+
+    ordered = sorted(events, key=_sort_key, reverse=True)
+    primary = ordered[0]
+    others = ordered[1:]
+
+    other_mags: List[float] = []
+    for ev in others:
+        try:
+            other_mags.append(float(ev.get("magnitude")))
+        except (TypeError, ValueError):
+            continue
+
+    n_more = len(others)
+    if other_mags:
+        lo = min(other_mags)
+        hi = max(other_mags)
+        if abs(hi - lo) < 0.05:
+            more_txt = f"+{n_more} más M{lo:.1f}"
+        else:
+            more_txt = f"+{n_more} más M{lo:.1f}-{hi:.1f}"
+    else:
+        more_txt = f"+{n_more} más"
+
+    mag = primary.get("magnitude")
+    mag_str = f"{float(mag):.1f}" if mag is not None else "?"
+    level = str(primary.get("alert_level") or "low").lower()
+    icon = "🔴" if level == "high" or (mag is not None and float(mag) >= 4.0) else "🟠"
+
+    loc = sanitize_text(str(primary.get("location") or "Zona sísmica")).strip()
+    dt_occ = parse_iso_to_utc(primary.get("occurred_at"))
+    when = dt_occ.astimezone(MADRID_TZ).strftime("%d/%m %H:%M") if dt_occ else ""
+
+    extras: List[str] = []
+    if primary.get("distance_km") is not None:
+        try:
+            extras.append(f"{int(round(float(primary['distance_km'])))}km")
+        except (TypeError, ValueError):
+            pass
+    if primary.get("depth_km") is not None:
+        try:
+            extras.append(f"Prof {int(round(float(primary['depth_km'])))}km")
+        except (TypeError, ValueError):
+            pass
+    if primary.get("is_felt"):
+        inten = str(primary.get("max_intensity") or "").strip()
+        extras.append(f"Sentido ({inten})" if inten else "Sentido")
+    extras.append(more_txt)
+    extras.append("IGN")
+
+    head = f"{icon} SISMO M{mag_str} {loc}" + (f" ({when})" if when else "")
+    msg = f"{head} | {' · '.join(extras)}"
+
+    if len(msg.encode("utf-8")) <= max_bytes:
+        return msg
+
+    while len(msg.encode("utf-8")) > max_bytes and len(loc) > 12:
+        loc = loc[:-2].rstrip()
+        head = f"{icon} SISMO M{mag_str} {loc}…" + (f" ({when})" if when else "")
+        msg = f"{head} | {' · '.join(extras)}"
+
+    if len(msg.encode("utf-8")) > max_bytes:
+        raw = msg.encode("utf-8")[: max_bytes - 1].decode("utf-8", errors="ignore").rstrip()
+        msg = raw + "…"
+    return msg
+
+
 def format_earthquake_short_line(ev: Dict[str, Any]) -> str:
     """Línea compacta de un terremoto para la respuesta del comando /sismos."""
     mag = ev.get("magnitude")

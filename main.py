@@ -296,14 +296,14 @@ def loop():
             except Exception as e:
                 log_p(f"Error publicando alerta AEMET: {e}", level="WARN")
 
-            # Publicación de alertas sísmicas IGN (24/7 para sismos cercanos relevantes)
+            # Publicación de alertas sísmicas IGN (24/7 para sismos cercanos relevantes, compactados en lote)
             try:
                 from Models.OfficialWeatherClient import (
                     is_official_weather_api_enabled,
                     get_earthquake_alert_config,
                     resolve_channel_indices,
                     earthquake_should_alert_radio,
-                    format_earthquake_radio_alert,
+                    compact_earthquakes_for_radio,
                 )
                 if is_official_weather_api_enabled():
                     eq_cfg = get_earthquake_alert_config()
@@ -315,18 +315,20 @@ def loop():
                                 alert_levels=eq_cfg["alert_levels"],
                                 max_distance_km=eq_cfg["max_distance_km"],
                                 max_age_hours=eq_cfg["max_age_hours"],
-                                limit=5,
+                                limit=20,
                             )
-                            for ev in candidates:
-                                if not earthquake_should_alert_radio(
+                            eligible = [
+                                ev for ev in candidates
+                                if earthquake_should_alert_radio(
                                     ev,
                                     min_magnitude=eq_cfg["min_magnitude"],
                                     alert_levels=eq_cfg["alert_levels"],
                                     max_distance_km=eq_cfg["max_distance_km"],
                                     max_age_hours=eq_cfg["max_age_hours"],
-                                ):
-                                    continue
-                                eq_msg = format_earthquake_radio_alert(ev)
+                                )
+                            ]
+                            if eligible:
+                                eq_msg = compact_earthquakes_for_radio(eligible)
                                 sent_eq = False
                                 for ch_idx, ch in enumerate(eq_channels):
                                     if interface.send(eq_msg, dest='^all', channel=ch):
@@ -334,9 +336,9 @@ def loop():
                                     if ch_idx < len(eq_channels) - 1:
                                         sleep(2.5)
                                 if sent_eq:
-                                    db.earthquake_mark_published(ev["event_id"])
-                                    log_p(f"[sismos] Alerta sísmica publicada en radio: {ev['event_id']} M{ev['magnitude']} ({ev['location']})")
-                                    sleep(3.0)
+                                    for ev in eligible:
+                                        db.earthquake_mark_published(ev["event_id"])
+                                    log_p(f"[sismos] Alerta sísmica publicada en radio (eventos={len(eligible)}): {eq_msg}")
             except Exception as e:
                 log_p(f"Error publicando alerta sísmica IGN: {e}", level="WARN")
 

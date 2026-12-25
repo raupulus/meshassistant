@@ -15,7 +15,7 @@ WEATHER_API_TOKEN = 'tu_bearer_token_de_lectura'
 WEATHER_API_CITY = 'chipiona'       # Slug de municipio en tu servidor
 WEATHER_API_PROVINCE = 'cadiz'      # Slug de provincia por defecto
 WEATHER_API_TIMEOUT = 15            # Timeout HTTP (segundos)
-WEATHER_API_FAST_SYNC_MIN = 30      # Cadencia en minutos para observación + avisos + terremotos
+WEATHER_API_FAST_SYNC_MIN = 10      # Cadencia en minutos para observación + avisos + terremotos
 WEATHER_API_FULL_SYNC_MIN = 180     # Cadencia en minutos para parte completo + narrativas
 
 # Alertas sísmicas automáticas por radio (opcionales)
@@ -93,3 +93,4 @@ Para evitar saturar la red LoRa con micro-sismos frecuentes o lejanos, la emisi�
 1. **Radio máximo (`EARTHQUAKE_ALERT_MAX_DISTANCE_KM`, defecto `120` km):** descarta eventos cuya distancia al municipio de referencia supere el umbral.
 2. **Umbral de severidad (`EARTHQUAKE_ALERT_MIN_MAGNITUDE = 3.5` o `alert_level` en `EARTHQUAKE_ALERT_LEVELS = ['high']`):** los sismos leves se almacenan silenciosamente para `/sismos` y la web, sin emitir por radio.
 3. **Antigüedad máxima (`EARTHQUAKE_ALERT_MAX_AGE_HOURS = 12`) y deduplicación por `event_id`:** impide emitir eventos históricos tras reinicios o re-emitir cuando el catálogo oficial refina parámetros de un sismo ya avisado.
+4. **Compactación de lote ante enjambres (`compact_earthquakes_for_radio`):** si entran varios sismos elegibles en el mismo ciclo de 10 minutos, se emiten resumidos en **1 único mensaje** (destacando el de mayor magnitud y resumiendo el resto, ej. `+2 más M3.5-3.8`), marcando todo el lote como publicado.

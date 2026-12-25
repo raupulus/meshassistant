@@ -34,7 +34,7 @@ WEATHER_API_TOKEN = ''            # Bearer token de lectura (ability: weathersta
 WEATHER_API_CITY = 'chipiona'     # Slug de ciudad/municipio configurado en tu API
 WEATHER_API_PROVINCE = 'cadiz'    # Slug de provincia por defecto
 WEATHER_API_TIMEOUT = 15          # Timeout HTTP en segundos
-WEATHER_API_FAST_SYNC_MIN = 30    # Cadencia (min) para observación + avisos + terremotos (?sections=observation,warnings,earthquakes)
+WEATHER_API_FAST_SYNC_MIN = 10    # Cadencia (min) para observación + avisos + terremotos (?sections=observation,warnings,earthquakes)
 WEATHER_API_FULL_SYNC_MIN = 180   # Cadencia (min) para parte completo + narrativas provinciales
 
 ## Alertas sísmicas automáticas por radio (requiere WEATHER_API_ENABLED = True)

@@ -419,6 +419,16 @@ class TestOfficialWeatherClient(unittest.TestCase):
         self.assertIn("SISMO M4.2", radio_txt)
         self.assertIn("IGN", radio_txt)
 
+        # Compactación de lote ante varios sismos en el mismo ciclo (enjambre / réplicas)
+        from Models.OfficialWeatherClient import compact_earthquakes_for_radio
+
+        ev_near_38 = dict(ev_near_strong, event_id="es2026test6", magnitude=3.8)
+        batch_msg = compact_earthquakes_for_radio([ev_near_strong, ev_near_high, ev_near_38])
+        self.assertLessEqual(len(batch_msg.encode("utf-8")), 200)
+        self.assertIn("SISMO M4.2", batch_msg)
+        self.assertIn("+2 más M3.6-3.8", batch_msg)
+        self.assertIn("IGN", batch_msg)
+
         # Resolución de canales por índice y nombre
         self.assertEqual(resolve_channel_indices([2, "raupulus", "Cadiz"]), [2, 6])
 

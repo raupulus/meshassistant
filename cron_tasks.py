@@ -1092,7 +1092,7 @@ def sync_official_weather_api() -> None:
         return
 
     db = Database()
-    fast_min = int(getattr(env, 'WEATHER_API_FAST_SYNC_MIN', 30) or 30)
+    fast_min = int(getattr(env, 'WEATHER_API_FAST_SYNC_MIN', 10) or 10)
     full_min = int(getattr(env, 'WEATHER_API_FULL_SYNC_MIN', 180) or 180)
     province_default = str(getattr(env, 'AEMET_PROVINCE', 'Cadiz') or 'Cadiz')
 
