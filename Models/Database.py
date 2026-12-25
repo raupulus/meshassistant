@@ -1415,6 +1415,260 @@ class Database:
             conn.execute('UPDATE aemet SET published = 1, published_at = ? WHERE id = ?', (now, alert_id))
             conn.commit()
 
+    # ---------- TERREMOTOS IGN ----------
+    def earthquake_upsert(self, ev: Dict[str, Any]) -> Tuple[bool, Optional[int]]:
+        """Inserta o actualiza un terremoto del IGN identificado por `event_id`.
+
+        Conserva `published` y `published_at` si el evento ya existía para evitar
+        re-emisiones duplicadas por radio cuando el IGN refina parámetros.
+        Devuelve `(is_new, row_id)`.
+        """
+        if not isinstance(ev, dict):
+            return False, None
+        event_id = str(ev.get('event_id') or '').strip()
+        occurred_raw = str(ev.get('occurred_at') or '').strip()
+        location = str(ev.get('location') or '').strip()
+        if not event_id or not occurred_raw or not location:
+            return False, None
+
+        dt_occ = parse_iso_to_utc(occurred_raw)
+        occurred_at = dt_occ.strftime('%Y-%m-%dT%H:%M:%SZ') if dt_occ else occurred_raw
+
+        try:
+            magnitude = float(ev.get('magnitude'))
+        except (TypeError, ValueError):
+            return False, None
+
+        def _opt_float(val: Any) -> Optional[float]:
+            if val is None or val == '':
+                return None
+            try:
+                return float(val)
+            except (TypeError, ValueError):
+                return None
+
+        mag_type = str(ev.get('magnitude_type')).strip() if ev.get('magnitude_type') else None
+        alert_level = str(ev.get('alert_level') or 'low').strip().lower()
+        depth_km = _opt_float(ev.get('depth_km'))
+        max_intensity = str(ev.get('max_intensity')).strip() if ev.get('max_intensity') else None
+        is_felt = 1 if ev.get('is_felt') else 0
+        is_offshore = 1 if ev.get('is_offshore') else 0
+        province_code = str(ev.get('province_code')).strip() if ev.get('province_code') else None
+        province_slug = str(ev.get('province_slug')).strip() if ev.get('province_slug') else None
+        province_name = str(ev.get('province_name')).strip() if ev.get('province_name') else None
+        aff = ev.get('affected_provinces')
+        aff_json = json.dumps(aff, ensure_ascii=False) if isinstance(aff, list) else None
+        lat = _opt_float(ev.get('lat'))
+        lon = _opt_float(ev.get('lon'))
+        distance_km = _opt_float(ev.get('distance_km'))
+        detail_url = str(ev.get('detail_url')).strip() if ev.get('detail_url') else None
+        source = str(ev.get('source')).strip() if ev.get('source') else None
+        now = now_utc_iso()
+
+        with closing(self._connect()) as conn:
+            row = conn.execute(
+                'SELECT id FROM ign_earthquakes WHERE event_id = ?',
+                (event_id,),
+            ).fetchone()
+            if row:
+                conn.execute(
+                    """
+                    UPDATE ign_earthquakes
+                    SET occurred_at = ?, magnitude = ?, magnitude_type = ?, alert_level = ?,
+                        depth_km = COALESCE(?, depth_km),
+                        max_intensity = COALESCE(?, max_intensity),
+                        is_felt = MAX(is_felt, ?),
+                        is_offshore = ?,
+                        location = ?,
+                        province_code = COALESCE(?, province_code),
+                        province_slug = COALESCE(?, province_slug),
+                        province_name = COALESCE(?, province_name),
+                        affected_provinces = COALESCE(?, affected_provinces),
+                        lat = COALESCE(?, lat),
+                        lon = COALESCE(?, lon),
+                        distance_km = COALESCE(?, distance_km),
+                        detail_url = COALESCE(?, detail_url),
+                        source = COALESCE(?, source),
+                        updated_at = ?
+                    WHERE id = ?
+                    """,
+                    (
+                        occurred_at, magnitude, mag_type, alert_level,
+                        depth_km, max_intensity, is_felt, is_offshore, location,
+                        province_code, province_slug, province_name, aff_json,
+                        lat, lon, distance_km, detail_url, source, now, int(row['id']),
+                    ),
+                )
+                conn.commit()
+                return False, int(row['id'])
+
+            cur = conn.execute(
+                """
+                INSERT INTO ign_earthquakes (
+                    event_id, occurred_at, magnitude, magnitude_type, alert_level,
+                    depth_km, max_intensity, is_felt, is_offshore, location,
+                    province_code, province_slug, province_name, affected_provinces,
+                    lat, lon, distance_km, detail_url, source,
+                    created_at, updated_at, published
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)
+                """,
+                (
+                    event_id, occurred_at, magnitude, mag_type, alert_level,
+                    depth_km, max_intensity, is_felt, is_offshore, location,
+                    province_code, province_slug, province_name, aff_json,
+                    lat, lon, distance_km, detail_url, source, now, now,
+                ),
+            )
+            conn.commit()
+            return True, int(cur.lastrowid)
+
+    @staticmethod
+    def _decode_earthquake_row(row: sqlite3.Row) -> Dict[str, Any]:
+        d = dict(row)
+        d['is_felt'] = bool(d.get('is_felt'))
+        d['is_offshore'] = bool(d.get('is_offshore'))
+        d['published'] = bool(d.get('published'))
+        raw_aff = d.get('affected_provinces')
+        if isinstance(raw_aff, str) and raw_aff:
+            try:
+                d['affected_provinces'] = json.loads(raw_aff)
+            except Exception:
+                d['affected_provinces'] = []
+        elif not isinstance(raw_aff, list):
+            d['affected_provinces'] = []
+        return d
+
+    def earthquakes_get_recent(
+        self,
+        limit: int = 10,
+        days: int = 10,
+        min_magnitude: Optional[float] = None,
+        max_distance_km: Optional[float] = None,
+    ) -> List[Dict[str, Any]]:
+        """Devuelve terremotos recientes ordenados del más reciente al más antiguo."""
+        cutoff = (now_utc() - timedelta(days=max(1, int(days)))).strftime('%Y-%m-%dT%H:%M:%SZ')
+        clauses = ['occurred_at >= ?']
+        params: List[Any] = [cutoff]
+        if min_magnitude is not None:
+            clauses.append('magnitude >= ?')
+            params.append(float(min_magnitude))
+        if max_distance_km is not None and float(max_distance_km) > 0:
+            clauses.append('(distance_km IS NULL OR distance_km <= ?)')
+            params.append(float(max_distance_km))
+        params.append(max(1, int(limit)))
+
+        sql = f"""
+            SELECT * FROM ign_earthquakes
+            WHERE {' AND '.join(clauses)}
+            ORDER BY occurred_at DESC, id DESC
+            LIMIT ?
+        """
+        with closing(self._connect()) as conn:
+            rows = conn.execute(sql, params).fetchall()
+            return [self._decode_earthquake_row(r) for r in rows]
+
+    def earthquakes_get_unpublished_candidates(
+        self,
+        min_magnitude: float = 3.5,
+        alert_levels: Optional[List[str]] = None,
+        max_distance_km: Optional[float] = 120.0,
+        max_age_hours: int = 12,
+        limit: int = 10,
+    ) -> List[Dict[str, Any]]:
+        """Obtiene terremotos no publicados que cumplen los criterios de alerta por radio."""
+        cutoff = (now_utc() - timedelta(hours=max(1, int(max_age_hours)))).strftime('%Y-%m-%dT%H:%M:%SZ')
+        levels = [str(lv).strip().lower() for lv in (alert_levels or ['high']) if str(lv).strip()]
+
+        severity_parts = ['magnitude >= ?']
+        params: List[Any] = [cutoff, float(min_magnitude)]
+        if levels:
+            placeholders = ','.join('?' for _ in levels)
+            severity_parts.append(f'LOWER(alert_level) IN ({placeholders})')
+            params.extend(levels)
+
+        clauses = [
+            'published = 0',
+            'occurred_at >= ?',
+            f"({' OR '.join(severity_parts)})",
+        ]
+        if max_distance_km is not None and float(max_distance_km) > 0:
+            clauses.append('(distance_km IS NULL OR distance_km <= ?)')
+            params.append(float(max_distance_km))
+
+        params.append(max(1, int(limit)))
+        sql = f"""
+            SELECT * FROM ign_earthquakes
+            WHERE {' AND '.join(clauses)}
+            ORDER BY occurred_at ASC, id ASC
+            LIMIT ?
+        """
+        with closing(self._connect()) as conn:
+            rows = conn.execute(sql, params).fetchall()
+            return [self._decode_earthquake_row(r) for r in rows]
+
+    def earthquake_mark_published(self, event_id: str) -> None:
+        now = now_utc_iso()
+        with closing(self._connect()) as conn:
+            conn.execute(
+                'UPDATE ign_earthquakes SET published = 1, published_at = ? WHERE event_id = ?',
+                (now, str(event_id).strip()),
+            )
+            conn.commit()
+
+    def earthquakes_mark_all_published(self) -> int:
+        """Marca como publicados todos los terremotos pendientes (útil tras sincronización inicial)."""
+        now = now_utc_iso()
+        with closing(self._connect()) as conn:
+            cur = conn.execute(
+                'UPDATE ign_earthquakes SET published = 1, published_at = ? WHERE published = 0',
+                (now,),
+            )
+            conn.commit()
+            return int(cur.rowcount or 0)
+
+    def earthquakes_get_summary(self, days: int = 10, limit: int = 10) -> Dict[str, Any]:
+        """Construye un resumen estructurado de sismicidad reciente para el panel web y comandos."""
+        cutoff = (now_utc() - timedelta(days=max(1, int(days)))).strftime('%Y-%m-%dT%H:%M:%SZ')
+        with closing(self._connect()) as conn:
+            all_rows = conn.execute(
+                """
+                SELECT * FROM ign_earthquakes
+                WHERE occurred_at >= ?
+                ORDER BY occurred_at DESC, id DESC
+                """,
+                (cutoff,),
+            ).fetchall()
+
+        events_all = [self._decode_earthquake_row(r) for r in all_rows]
+        counts = {'low': 0, 'medium': 0, 'high': 0}
+        max_mag: Optional[float] = None
+        for ev in events_all:
+            lv = str(ev.get('alert_level') or 'low').lower()
+            if lv in counts:
+                counts[lv] += 1
+            m = ev.get('magnitude')
+            if m is not None and (max_mag is None or float(m) > max_mag):
+                max_mag = float(m)
+
+        highest = None
+        if counts['high'] > 0:
+            highest = 'high'
+        elif counts['medium'] > 0:
+            highest = 'medium'
+        elif counts['low'] > 0:
+            highest = 'low'
+
+        return {
+            'window_days': int(days),
+            'total': len(events_all),
+            'counts_by_level': counts,
+            'highest_alert_level': highest,
+            'max_magnitude': round(max_mag, 2) if max_mag is not None else None,
+            'latest': events_all[0] if events_all else None,
+            'events': events_all[:max(1, int(limit))],
+        }
+
     def aemet_is_same_alert_published_today(self, data_raw: str, province: Optional[str] = None) -> bool:
         """Comprueba si una alerta con el mismo contenido meteorológico (data_raw) ya ha sido publicada hoy."""
         if not data_raw:

@@ -404,6 +404,36 @@ class OfficialWeatherClient:
             return payload["data"]
         return None
 
+    def fetch_earthquakes(
+        self,
+        province: Optional[str] = None,
+        per_page: int = 15,
+        days: int = 10,
+        min_alert_level: Optional[str] = None,
+        min_magnitude: Optional[float] = None,
+    ) -> Optional[List[Dict[str, Any]]]:
+        """Consulta el listado paginado de terremotos del IGN (por provincia o general)."""
+        params: Dict[str, Any] = {
+            "per_page": max(1, min(100, int(per_page))),
+            "days": max(1, int(days)),
+        }
+        if min_alert_level:
+            params["min_alert_level"] = str(min_alert_level).strip().lower()
+        if min_magnitude is not None:
+            params["min_magnitude"] = float(min_magnitude)
+
+        if province:
+            ident = str(province).strip().lower()
+            ident = PROVINCE_CODE_TO_SLUG.get(ident, ident)
+            path = f"provinces/{ident}/earthquakes"
+        else:
+            path = "earthquakes"
+
+        payload = self._get(path, params=params)
+        if payload and isinstance(payload.get("data"), list):
+            return payload["data"]
+        return None
+
     # ------------------------------------------------------------------
     # Adaptadores al esquema interno de meshassistant (comandos + web UI)
     # ------------------------------------------------------------------
@@ -712,3 +742,237 @@ class OfficialWeatherClient:
         if province_name and not body.upper().startswith(province_name.upper()):
             return f"{province_name}: {body}"
         return body
+
+    @staticmethod
+    def adapt_earthquakes(api_data: Dict[str, Any]) -> List[Dict[str, Any]]:
+        """Extrae la lista normalizada de eventos sísmicos del bloque `earthquakes`."""
+        eq_block = api_data.get("earthquakes")
+        if not isinstance(eq_block, dict):
+            return []
+
+        raw_events: List[Dict[str, Any]] = []
+        seen_ids: set[str] = set()
+
+        def _add(item: Any) -> None:
+            if not isinstance(item, dict):
+                return
+            eid = str(item.get("event_id") or "").strip()
+            if not eid or eid in seen_ids:
+                return
+            seen_ids.add(eid)
+            raw_events.append(item)
+
+        _add(eq_block.get("latest"))
+        for ev in (eq_block.get("events") or []):
+            _add(ev)
+
+        return raw_events
+
+
+def resolve_channel_indices(raw_channels: Any) -> List[int]:
+    """Resuelve una lista de índices o nombres de canales (según `data.channels`) a índices enteros."""
+    if not raw_channels:
+        return []
+    items = list(raw_channels) if isinstance(raw_channels, (list, tuple, set)) else [raw_channels]
+    try:
+        from data import channels as channels_map
+    except Exception:
+        channels_map = {}
+
+    name_to_idx = {
+        str(info.get("name") or "").strip().lower(): int(idx)
+        for idx, info in channels_map.items()
+        if isinstance(info, dict) and info.get("name")
+    }
+
+    resolved: List[int] = []
+    for item in items:
+        if isinstance(item, bool):
+            continue
+        if isinstance(item, int):
+            if item not in resolved:
+                resolved.append(item)
+            continue
+        s = str(item).strip()
+        if not s:
+            continue
+        if s.isdigit():
+            idx = int(s)
+            if idx not in resolved:
+                resolved.append(idx)
+            continue
+        low = s.lower().lstrip("#")
+        if low in name_to_idx and name_to_idx[low] not in resolved:
+            resolved.append(name_to_idx[low])
+    return resolved
+
+
+def get_earthquake_alert_config() -> Dict[str, Any]:
+    """Lee la configuración de alertas sísmicas por radio desde env.py con valores seguros."""
+    try:
+        import env
+    except Exception:
+        env = None
+
+    enabled = bool(getattr(env, "EARTHQUAKE_ALERTS_ENABLED", True)) if env else True
+    channels = getattr(env, "EARTHQUAKE_ALERT_CHANNELS", None) if env else None
+    if isinstance(channels, (list, tuple)):
+        channels_list = list(channels)
+    elif channels:
+        channels_list = [channels]
+    else:
+        channels_list = []
+
+    try:
+        min_mag = float(getattr(env, "EARTHQUAKE_ALERT_MIN_MAGNITUDE", 3.5)) if env else 3.5
+    except (TypeError, ValueError):
+        min_mag = 3.5
+
+    raw_levels = getattr(env, "EARTHQUAKE_ALERT_LEVELS", ["high"]) if env else ["high"]
+    if isinstance(raw_levels, str):
+        levels = [x.strip().lower() for x in raw_levels.split(",") if x.strip()]
+    elif isinstance(raw_levels, (list, tuple, set)):
+        levels = [str(x).strip().lower() for x in raw_levels if str(x).strip()]
+    else:
+        levels = ["high"]
+
+    try:
+        max_dist = float(getattr(env, "EARTHQUAKE_ALERT_MAX_DISTANCE_KM", 120.0)) if env else 120.0
+    except (TypeError, ValueError):
+        max_dist = 120.0
+
+    try:
+        max_age_h = int(getattr(env, "EARTHQUAKE_ALERT_MAX_AGE_HOURS", 12)) if env else 12
+    except (TypeError, ValueError):
+        max_age_h = 12
+
+    return {
+        "enabled": enabled,
+        "channels": channels_list,
+        "min_magnitude": min_mag,
+        "alert_levels": levels,
+        "max_distance_km": max_dist,
+        "max_age_hours": max_age_h,
+    }
+
+
+def earthquake_should_alert_radio(
+    ev: Dict[str, Any],
+    *,
+    min_magnitude: float = 3.5,
+    alert_levels: Optional[List[str]] = None,
+    max_distance_km: float = 120.0,
+    max_age_hours: int = 12,
+    now_ref: Optional[datetime] = None,
+) -> bool:
+    """Evalúa si un terremoto cumple todos los criterios para emitirse por radio LoRa.
+
+    Reglas:
+    1. Si `max_distance_km > 0` y `distance_km` está presente, debe ser <= `max_distance_km`.
+    2. Debe haber ocurrido en las últimas `max_age_hours` horas (evita avisos históricos).
+    3. Debe cumplir magnitud >= `min_magnitude` o tener `alert_level` en `alert_levels` (ej. `high`).
+    """
+    if not isinstance(ev, dict):
+        return False
+
+    try:
+        mag = float(ev.get("magnitude"))
+    except (TypeError, ValueError):
+        return False
+
+    dist = ev.get("distance_km")
+    if max_distance_km and max_distance_km > 0 and dist is not None:
+        try:
+            if float(dist) > float(max_distance_km):
+                return False
+        except (TypeError, ValueError):
+            pass
+
+    if max_age_hours and max_age_hours > 0:
+        dt_occ = parse_iso_to_utc(ev.get("occurred_at"))
+        if dt_occ is not None:
+            ref = now_ref or now_utc()
+            if (ref - dt_occ) > timedelta(hours=int(max_age_hours)):
+                return False
+
+    levels = {str(lv).strip().lower() for lv in (alert_levels or ["high"]) if str(lv).strip()}
+    ev_level = str(ev.get("alert_level") or "").strip().lower()
+    return (mag >= float(min_magnitude)) or (ev_level in levels)
+
+
+def format_earthquake_radio_alert(ev: Dict[str, Any], max_bytes: int = 200) -> str:
+    """Formatea una alerta sísmica del IGN compacta (1 único paquete LoRa <= 200 bytes)."""
+    mag = ev.get("magnitude")
+    mag_str = f"{float(mag):.1f}" if mag is not None else "?"
+    level = str(ev.get("alert_level") or "low").lower()
+    icon = "🔴" if level == "high" or (mag is not None and float(mag) >= 4.0) else "🟠"
+
+    loc = sanitize_text(str(ev.get("location") or "Zona sísmica")).strip()
+    dt_occ = parse_iso_to_utc(ev.get("occurred_at"))
+    when = dt_occ.astimezone(MADRID_TZ).strftime("%d/%m %H:%M") if dt_occ else ""
+
+    extras: List[str] = []
+    if ev.get("distance_km") is not None:
+        try:
+            extras.append(f"{int(round(float(ev['distance_km'])))}km")
+        except (TypeError, ValueError):
+            pass
+    if ev.get("depth_km") is not None:
+        try:
+            extras.append(f"Prof {int(round(float(ev['depth_km'])))}km")
+        except (TypeError, ValueError):
+            pass
+    if ev.get("is_felt"):
+        inten = str(ev.get("max_intensity") or "").strip()
+        extras.append(f"Sentido ({inten})" if inten else "Sentido")
+
+    head = f"{icon} SISMO M{mag_str} {loc}"
+    if when:
+        head += f" ({when})"
+
+    tail_parts = extras + ["IGN"]
+    msg = f"{head} | {' · '.join(tail_parts)}"
+
+    if len(msg.encode("utf-8")) <= max_bytes:
+        return msg
+
+    # Recorte limpio si la localización fuera muy larga
+    while len(msg.encode("utf-8")) > max_bytes and len(loc) > 12:
+        loc = loc[:-2].rstrip()
+        head = f"{icon} SISMO M{mag_str} {loc}…" + (f" ({when})" if when else "")
+        msg = f"{head} | {' · '.join(tail_parts)}"
+
+    if len(msg.encode("utf-8")) > max_bytes:
+        raw = msg.encode("utf-8")[: max_bytes - 1].decode("utf-8", errors="ignore").rstrip()
+        msg = raw + "…"
+    return msg
+
+
+def format_earthquake_short_line(ev: Dict[str, Any]) -> str:
+    """Línea compacta de un terremoto para la respuesta del comando /sismos."""
+    mag = ev.get("magnitude")
+    mag_str = f"M{float(mag):.1f}" if mag is not None else "M?"
+    level = str(ev.get("alert_level") or "low").lower()
+    badge = "🔴" if level == "high" else ("🟠" if level == "medium" else "🟡")
+
+    dt_occ = parse_iso_to_utc(ev.get("occurred_at"))
+    when = dt_occ.astimezone(MADRID_TZ).strftime("%d/%m %H:%M") if dt_occ else "--"
+    loc = sanitize_text(str(ev.get("location") or "?")).strip()
+
+    meta: List[str] = []
+    if ev.get("distance_km") is not None:
+        try:
+            meta.append(f"{int(round(float(ev['distance_km'])))}km")
+        except (TypeError, ValueError):
+            pass
+    if ev.get("depth_km") is not None:
+        try:
+            meta.append(f"p.{int(round(float(ev['depth_km'])))}km")
+        except (TypeError, ValueError):
+            pass
+    if ev.get("is_felt"):
+        inten = str(ev.get("max_intensity") or "").strip()
+        meta.append(f"EMS {inten}" if inten else "sentido")
+
+    suffix = f" ({', '.join(meta)})" if meta else ""
+    return f"{badge} {when} {mag_str} {loc}{suffix}"

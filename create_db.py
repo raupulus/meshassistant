@@ -295,6 +295,37 @@ def _execute_schema(conn: sqlite3.Connection) -> None:
 
         CREATE INDEX IF NOT EXISTS idx_aemet_observation_station ON aemet_observation(station_id, created_at);
 
+        -- Catálogo local de terremotos del IGN (sincronizados vía API oficial)
+        CREATE TABLE IF NOT EXISTS ign_earthquakes (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            event_id TEXT NOT NULL UNIQUE,
+            occurred_at TEXT NOT NULL,
+            magnitude REAL NOT NULL,
+            magnitude_type TEXT NULL,
+            alert_level TEXT NOT NULL DEFAULT 'low',
+            depth_km REAL NULL,
+            max_intensity TEXT NULL,
+            is_felt INTEGER NOT NULL DEFAULT 0,
+            is_offshore INTEGER NOT NULL DEFAULT 0,
+            location TEXT NOT NULL,
+            province_code TEXT NULL,
+            province_slug TEXT NULL,
+            province_name TEXT NULL,
+            affected_provinces TEXT NULL,
+            lat REAL NULL,
+            lon REAL NULL,
+            distance_km REAL NULL,
+            detail_url TEXT NULL,
+            source TEXT NULL,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL,
+            published INTEGER NOT NULL DEFAULT 0,
+            published_at TEXT NULL
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_ign_earthquakes_occurred ON ign_earthquakes(occurred_at DESC);
+        CREATE INDEX IF NOT EXISTS idx_ign_earthquakes_pub ON ign_earthquakes(published, occurred_at DESC);
+
         -- Registro de auditoría de abusos / saturación (Módulo 06)
         CREATE TABLE IF NOT EXISTS abuse_logs (
             id INTEGER PRIMARY KEY AUTOINCREMENT,

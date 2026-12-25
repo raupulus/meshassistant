@@ -20,6 +20,7 @@ from Commands.bola8 import bola8_callback
 from Commands.routers import routers_callback
 from Commands.estado import estado_callback
 from Commands.boletin import boletin_callback
+from Commands.terremotos import terremotos_callback
 
 from datetime import date
 
@@ -96,6 +97,33 @@ commands_dict = {
         "in_group": True,
         "usage": "/avisos",
         "info": "Avisos meteorológicos oficiales activos para la provincia con color y vigencia"
+    },
+    "sismos": {
+        "callback": terremotos_callback,
+        "in_group": True,
+        "usage": "/sismos, /sismos fuertes o /sismos <magnitud>",
+        "info": "Últimos terremotos registrados por el IGN en la provincia (10 días)"
+    },
+    "terremotos": {
+        "callback": terremotos_callback,
+        "in_group": True,
+        "hidden": True,
+        "usage": "/terremotos, /terremotos fuertes o /terremotos <magnitud>",
+        "info": "Alias de /sismos: últimos terremotos del IGN"
+    },
+    "terremoto": {
+        "callback": terremotos_callback,
+        "in_group": True,
+        "hidden": True,
+        "usage": "/terremoto o /sismos",
+        "info": "Alias de /sismos: últimos terremotos del IGN"
+    },
+    "sismo": {
+        "callback": terremotos_callback,
+        "in_group": True,
+        "hidden": True,
+        "usage": "/sismo o /sismos",
+        "info": "Alias de /sismos: últimos terremotos del IGN"
     },
     "marea": {
         "callback": marea_callback,

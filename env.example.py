@@ -34,8 +34,16 @@ WEATHER_API_TOKEN = ''            # Bearer token de lectura (ability: weathersta
 WEATHER_API_CITY = 'chipiona'     # Slug de ciudad/municipio configurado en tu API
 WEATHER_API_PROVINCE = 'cadiz'    # Slug de provincia por defecto
 WEATHER_API_TIMEOUT = 15          # Timeout HTTP en segundos
-WEATHER_API_FAST_SYNC_MIN = 30    # Cadencia (min) para observación + avisos (?sections=observation,warnings)
+WEATHER_API_FAST_SYNC_MIN = 30    # Cadencia (min) para observación + avisos + terremotos (?sections=observation,warnings,earthquakes)
 WEATHER_API_FULL_SYNC_MIN = 180   # Cadencia (min) para parte completo + narrativas provinciales
+
+## Alertas sísmicas automáticas por radio (requiere WEATHER_API_ENABLED = True)
+EARTHQUAKE_ALERTS_ENABLED = True          # Emite alertas automáticas por radio solo para sismos relevantes cercanos
+EARTHQUAKE_ALERT_CHANNELS = []            # Canales destino (si vacío, reutiliza AEMET_CHANNELS)
+EARTHQUAKE_ALERT_MIN_MAGNITUDE = 3.5      # Magnitud mínima (>=) para emitir aviso por radio
+EARTHQUAKE_ALERT_LEVELS = ['high']        # Niveles de alerta del API que siempre disparan aviso (p. ej. ['high'])
+EARTHQUAKE_ALERT_MAX_DISTANCE_KM = 120    # Distancia máxima (km) al municipio de referencia (0 = sin límite)
+EARTHQUAKE_ALERT_MAX_AGE_HOURS = 12       # Antigüedad máxima (horas) para evitar avisos históricos tras arranques
 
 ## Aemet, habilitado solo si tiene API key (fallback clásico si WEATHER_API_ENABLED = False)
 AEMET_API_KEY = ''

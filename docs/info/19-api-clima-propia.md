@@ -15,8 +15,16 @@ WEATHER_API_TOKEN = 'tu_bearer_token_de_lectura'
 WEATHER_API_CITY = 'chipiona'       # Slug de municipio en tu servidor
 WEATHER_API_PROVINCE = 'cadiz'      # Slug de provincia por defecto
 WEATHER_API_TIMEOUT = 15            # Timeout HTTP (segundos)
-WEATHER_API_FAST_SYNC_MIN = 30      # Cadencia en minutos para observación + avisos
+WEATHER_API_FAST_SYNC_MIN = 30      # Cadencia en minutos para observación + avisos + terremotos
 WEATHER_API_FULL_SYNC_MIN = 180     # Cadencia en minutos para parte completo + narrativas
+
+# Alertas sísmicas automáticas por radio (opcionales)
+EARTHQUAKE_ALERTS_ENABLED = True
+EARTHQUAKE_ALERT_CHANNELS = []      # Si vacío, reutiliza AEMET_CHANNELS
+EARTHQUAKE_ALERT_MIN_MAGNITUDE = 3.5
+EARTHQUAKE_ALERT_LEVELS = ['high']
+EARTHQUAKE_ALERT_MAX_DISTANCE_KM = 120
+EARTHQUAKE_ALERT_MAX_AGE_HOURS = 12
 ```
 
 ---
@@ -55,7 +63,8 @@ Secciones reconocidas por `OfficialWeatherClient`:
 - `maritime`: boletín marítimo costero (`coast_code`, `zone_id`, `zone_name`, `subzone_id`, `subzone_name`, `sea_state`, `text`, `valid_from`, `valid_until`, `is_valid`).
 - `tides`: objeto con `source`, `attribution`, `reference_datum`, `coefficient`, `is_aguaje`, `events` (hoy) y `upcoming_events` (≥ 4 extremos futuros con `type`: `pleamar`/`bajamar`, `happens_at` ISO 8601 con zona horaria y `height_m`).
 - `narrative`: texto narrativo provincial (`province_code`, `province_name`, `today`: `{ text, elaborated_at, ... }`, `tomorrow`: `{ text, ... } | null`).
-- `attribution`: metadatos legales obligatorios de las fuentes subyacentes (p. ej. AEMET y Open-Meteo CC BY 4.0).
+- `earthquakes`: resumen sísmico oficial (p. ej. catálogo IGN) para la provincia consultada (`window_days`, `total`, `counts_by_level`, `highest_alert_level`, `max_magnitude`, `last_synced_at`, `latest` y `events`: lista de sismos con `event_id`, `occurred_at` UTC ISO 8601, `magnitude`, `magnitude_type`, `alert_level` `low`/`medium`/`high`, `depth_km`, `max_intensity`, `is_felt`, `is_offshore`, `location`, `affected_provinces`, `lat`, `lon`, `distance_km`, `detail_url`, `source`).
+- `attribution`: metadatos legales obligatorios de las fuentes subyacentes (p. ej. AEMET, Open-Meteo e IGN CC BY 4.0).
 
 ### 3.2 `GET {WEATHER_API_URL}/provinces/narratives?per_page=25`
 
@@ -65,11 +74,22 @@ Colección con la narrativa provincial de todas las provincias soportadas (`data
 
 Consulta bajo demanda de la narrativa de una provincia concreta (por slug o código INE) si el comando `/tiempo <provincia>` no encuentra un dato reciente en la base de datos local.
 
+### 3.4 `GET {WEATHER_API_URL}/earthquakes` y `GET {WEATHER_API_URL}/provinces/{province}/earthquakes` (opcionales)
+
+Listados paginados de eventos sísmicos con filtros (`days`, `min_alert_level`, `min_magnitude`, `offshore`, `felt_only`, `lat/lon/radius_km`, `per_page`). Los sismos se persisten localmente en la tabla SQLite `ign_earthquakes` deduplicados por `event_id` para responder `/sismos` (`/terremotos`) y el panel web sin depender de red en vivo.
+
 ---
 
-## 4. Agrupación y anti-spam de avisos en radio
+## 4. Agrupación y anti-spam de avisos y alertas sísmicas en radio
 
+### 4.1 Avisos meteorológicos (AEMET)
 Independientemente de si los avisos llegan desde tu API propia o directamente desde AEMET OpenData:
 1. Todo aviso ya caducado (`expires_at <= now`) o de nivel verde/`Minor` se descarta.
 2. Cada aviso individual se conserva en la tabla `aemet` para `/avisos` y el panel web.
 3. Antes de emitir por radio LoRa (`main.py`), `compact_alerts_for_radio()` agrupa la tanda pendiente por `(fenómeno, nivel)`, fusiona áreas contiguas y une tramos horarios continuos (p. ej. `24/12 04:00–23:59` + `25/12 00:00–09:59` -> `24/12 04:00–25/12 09:59`), eliminando redundancias de texto para evitar ráfagas de mensajes en canales comunitarios.
+
+### 4.2 Alertas sísmicas (IGN)
+Para evitar saturar la red LoRa con micro-sismos frecuentes o lejanos, la emisión automática por radio aplica un triple filtro configurable en `env.py`:
+1. **Radio máximo (`EARTHQUAKE_ALERT_MAX_DISTANCE_KM`, defecto `120` km):** descarta eventos cuya distancia al municipio de referencia supere el umbral.
+2. **Umbral de severidad (`EARTHQUAKE_ALERT_MIN_MAGNITUDE = 3.5` o `alert_level` en `EARTHQUAKE_ALERT_LEVELS = ['high']`):** los sismos leves se almacenan silenciosamente para `/sismos` y la web, sin emitir por radio.
+3. **Antigüedad máxima (`EARTHQUAKE_ALERT_MAX_AGE_HOURS = 12`) y deduplicación por `event_id`:** impide emitir eventos históricos tras reinicios o re-emitir cuando el catálogo oficial refina parámetros de un sismo ya avisado.

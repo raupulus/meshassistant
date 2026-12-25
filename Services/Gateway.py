@@ -622,6 +622,9 @@ class GatewayService:
                 # 8. Previsión Marítima
                 maritime = self.db.aemet_maritime_get_latest() or {}
 
+                # 9. Actividad Sísmica (IGN)
+                earthquakes = self.db.earthquakes_get_summary(days=10, limit=10)
+
                 response["data"] = {
                     "locations": locations,
                     "weather_texts": weather_texts,
@@ -632,6 +635,7 @@ class GatewayService:
                     "tsunami": tsunami_data,
                     "alerts": alerts,
                     "maritime": maritime,
+                    "earthquakes": earthquakes,
                 }
 
             elif action == "get_tides":

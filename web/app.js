@@ -178,6 +178,8 @@ class MeshDashboard {
     this.weatherLocationsContainer = document.getElementById("weather-locations-container");
     this.weatherAlertsContent = document.getElementById("weather-alerts-content");
     this.weatherAlertsCount = document.getElementById("weather-alerts-count");
+    this.weatherEarthquakesContent = document.getElementById("weather-earthquakes-content");
+    this.weatherEarthquakesCount = document.getElementById("weather-earthquakes-count");
 
     // Elementos de Captura de Paquetes (Sniffer)
     this.btnRefreshCaptures = document.getElementById("btn-refresh-captures");
@@ -3432,6 +3434,75 @@ class MeshDashboard {
             </div>
           `;
         }).join("");
+      }
+    }
+
+    // 8. Actividad Sísmica Oficial (IGN)
+    if (this.weatherEarthquakesContent && this.weatherEarthquakesCount) {
+      const eq = data.earthquakes || {};
+      const events = Array.isArray(eq.events) ? eq.events : [];
+      const total = eq.total !== undefined ? eq.total : events.length;
+      const highest = (eq.highest_alert_level || "").toLowerCase();
+      const maxMag = eq.max_magnitude !== undefined && eq.max_magnitude !== null ? ` · Máx M${Number(eq.max_magnitude).toFixed(1)}` : "";
+
+      this.weatherEarthquakesCount.textContent = `${total} ${total === 1 ? "sismo" : "sismos"}${maxMag}`;
+      if (highest === "high") {
+        this.weatherEarthquakesCount.style.background = "var(--danger-bg, rgba(239,68,68,0.15))";
+        this.weatherEarthquakesCount.style.color = "var(--danger, #ef4444)";
+      } else if (highest === "medium") {
+        this.weatherEarthquakesCount.style.background = "var(--warning-bg)";
+        this.weatherEarthquakesCount.style.color = "var(--warning)";
+      } else {
+        this.weatherEarthquakesCount.style.background = "var(--bg-input)";
+        this.weatherEarthquakesCount.style.color = "var(--text-dim)";
+      }
+
+      if (events.length === 0) {
+        this.weatherEarthquakesContent.innerHTML = `<div style="color: var(--text-dim);">✅ Sin terremotos registrados por el IGN en los últimos ${eq.window_days || 10} días.</div>`;
+      } else {
+        const rowsHtml = events.map(ev => {
+          const lv = (ev.alert_level || "low").toLowerCase();
+          const badgeColor = lv === "high" ? "#ef4444" : (lv === "medium" ? "#f59e0b" : "#94a3b8");
+          const magTxt = ev.magnitude !== undefined && ev.magnitude !== null ? `M${Number(ev.magnitude).toFixed(1)}` : "--";
+          const distTxt = ev.distance_km !== undefined && ev.distance_km !== null ? `${Number(ev.distance_km).toFixed(0)} km` : "--";
+          const depthTxt = ev.depth_km !== undefined && ev.depth_km !== null ? `${Number(ev.depth_km).toFixed(0)} km` : "--";
+          const timeTxt = this.formatRelativeOrDate(ev.occurred_at);
+          const feltBadge = ev.is_felt ? ` <span class="badge" style="background: rgba(245,158,11,0.15); color: #f59e0b; font-size: 0.7rem;">Sentido${ev.max_intensity ? " " + this.escapeHtml(ev.max_intensity) : ""}</span>` : "";
+          const safeUrl = (typeof ev.detail_url === "string" && ev.detail_url.startsWith("https://")) ? ev.detail_url : "";
+          const locHtml = safeUrl
+            ? `<a href="${this.escapeHtml(safeUrl)}" target="_blank" rel="noopener noreferrer" style="color: var(--primary); text-decoration: none;">${this.escapeHtml(ev.location || "--")}</a>`
+            : this.escapeHtml(ev.location || "--");
+
+          return `
+            <tr>
+              <td><strong style="color: ${badgeColor};">${magTxt}</strong>${ev.magnitude_type ? ` <span style="font-size: 0.7rem; color: var(--text-dim);">${this.escapeHtml(ev.magnitude_type)}</span>` : ""}</td>
+              <td>${locHtml}${feltBadge}</td>
+              <td>${distTxt}</td>
+              <td>${depthTxt}</td>
+              <td style="font-size: 0.8rem; color: var(--text-dim);">${timeTxt}</td>
+            </tr>
+          `;
+        }).join("");
+
+        this.weatherEarthquakesContent.innerHTML = `
+          <div class="table-container">
+            <table>
+              <thead>
+                <tr>
+                  <th>Mag.</th>
+                  <th>Localización</th>
+                  <th>Distancia</th>
+                  <th>Prof.</th>
+                  <th>Fecha</th>
+                </tr>
+              </thead>
+              <tbody>${rowsHtml}</tbody>
+            </table>
+          </div>
+          <div style="font-size: 0.75rem; color: var(--text-dim); margin-top: 8px;">
+            Fuente: Instituto Geográfico Nacional (IGN) — CC BY 4.0
+          </div>
+        `;
       }
     }
   }

@@ -1063,6 +1063,21 @@ def _persist_official_weather_sections(db: Database, api_data: dict, province_de
                         data_raw=blk.get('text'),
                     )
 
+    # 8) Terremotos del IGN (bloque `earthquakes`)
+    if 'earthquakes' in api_data and isinstance(api_data.get('earthquakes'), dict):
+        eq_events = OfficialWeatherClient.adapt_earthquakes(api_data)
+        eq_new = 0
+        eq_upd = 0
+        for ev in eq_events:
+            is_new, rid = db.earthquake_upsert(ev)
+            if rid is not None:
+                if is_new:
+                    eq_new += 1
+                else:
+                    eq_upd += 1
+        if eq_new > 0 or eq_upd > 0:
+            log_p(f"[cron] weather_api: terremotos IGN sincronizados (nuevos={eq_new}, actualizados={eq_upd})")
+
 
 def sync_official_weather_api() -> None:
     """Sincroniza clima, avisos, mareas y narrativas desde la API propia configurada en env.py.
@@ -1129,7 +1144,7 @@ def sync_official_weather_api() -> None:
 
     if need_fast:
         try:
-            fast_data = client.fetch_city(sections=['observation', 'warnings'])
+            fast_data = client.fetch_city(sections=['observation', 'warnings', 'earthquakes'])
             if fast_data:
                 _persist_official_weather_sections(db, fast_data, province_default=province_default)
                 db.set_task_run('weather_api_fast_sync')

@@ -309,6 +309,149 @@ class TestOfficialWeatherClient(unittest.TestCase):
                 timeout=15.0,
             )
 
+    def test_earthquakes_upsert_filtering_and_radio_formatting(self):
+        from datetime import datetime, timedelta, timezone
+        from Models.OfficialWeatherClient import (
+            earthquake_should_alert_radio,
+            format_earthquake_radio_alert,
+            resolve_channel_indices,
+        )
+
+        now = datetime.now(timezone.utc)
+        recent_iso = (now - timedelta(minutes=20)).strftime("%Y-%m-%dT%H:%M:%S+00:00")
+        old_iso = (now - timedelta(hours=30)).strftime("%Y-%m-%dT%H:%M:%S+00:00")
+
+        ev_near_strong = {
+            "event_id": "es2026test1",
+            "occurred_at": recent_iso,
+            "magnitude": 3.6,
+            "magnitude_type": "mbLg",
+            "alert_level": "medium",
+            "depth_km": 22.0,
+            "max_intensity": "II",
+            "is_felt": True,
+            "is_offshore": True,
+            "location": "GOLFO DE CÁDIZ",
+            "affected_provinces": ["Cádiz", "Huelva"],
+            "lat": 36.57,
+            "lon": -7.49,
+            "distance_km": 86.4,
+            "detail_url": "https://www.ign.es/example/es2026test1",
+            "source": "ign_viewer",
+        }
+        ev_near_high = {
+            "event_id": "es2026test2",
+            "occurred_at": recent_iso,
+            "magnitude": 4.2,
+            "magnitude_type": "Mw",
+            "alert_level": "high",
+            "depth_km": 11.0,
+            "max_intensity": "IV",
+            "is_felt": True,
+            "is_offshore": False,
+            "location": "S CHIPIONA.CA",
+            "affected_provinces": ["Cádiz"],
+            "distance_km": 18.0,
+            "source": "ign_viewer",
+        }
+        ev_far_high = {
+            "event_id": "es2026test3",
+            "occurred_at": recent_iso,
+            "magnitude": 4.6,
+            "alert_level": "high",
+            "location": "ALBORÁN SUR",
+            "distance_km": 168.0,
+        }
+        ev_near_weak = {
+            "event_id": "es2026test4",
+            "occurred_at": recent_iso,
+            "magnitude": 2.6,
+            "alert_level": "medium",
+            "location": "GOLFO DE CÁDIZ",
+            "distance_km": 54.5,
+        }
+        ev_old_strong = {
+            "event_id": "es2026test5",
+            "occurred_at": old_iso,
+            "magnitude": 4.1,
+            "alert_level": "high",
+            "location": "GOLFO DE CÁDIZ",
+            "distance_km": 50.0,
+        }
+
+        # Reglas de alerta: <= 120 km, (high o M >= 3.5), <= 12h
+        self.assertTrue(earthquake_should_alert_radio(ev_near_strong, now_ref=now))
+        self.assertTrue(earthquake_should_alert_radio(ev_near_high, now_ref=now))
+        self.assertFalse(earthquake_should_alert_radio(ev_far_high, now_ref=now))
+        self.assertFalse(earthquake_should_alert_radio(ev_near_weak, now_ref=now))
+        self.assertFalse(earthquake_should_alert_radio(ev_old_strong, now_ref=now))
+
+        # Inserción en BD aislada y consulta de candidatos pendientes
+        for ev in (ev_near_strong, ev_near_high, ev_far_high, ev_near_weak, ev_old_strong):
+            is_new, rid = self.db.earthquake_upsert(ev)
+            self.assertTrue(is_new)
+            self.assertIsNotNone(rid)
+
+        cands = self.db.earthquakes_get_unpublished_candidates(
+            min_magnitude=3.5, alert_levels=["high"], max_distance_km=120.0, max_age_hours=12
+        )
+        self.assertEqual({c["event_id"] for c in cands}, {"es2026test1", "es2026test2"})
+
+        # Marcar publicado y verificar que un upsert posterior (refinamiento IGN) NO resetea published
+        self.db.earthquake_mark_published("es2026test1")
+        ev_refined = dict(ev_near_strong, magnitude=3.7)
+        is_new2, _ = self.db.earthquake_upsert(ev_refined)
+        self.assertFalse(is_new2)
+
+        cands_after = self.db.earthquakes_get_unpublished_candidates(
+            min_magnitude=3.5, alert_levels=["high"], max_distance_km=120.0, max_age_hours=12
+        )
+        self.assertEqual([c["event_id"] for c in cands_after], ["es2026test2"])
+
+        # Resumen y formato radio <= 200 bytes
+        summary = self.db.earthquakes_get_summary(days=10)
+        self.assertEqual(summary["total"], 5)
+        self.assertEqual(summary["highest_alert_level"], "high")
+        self.assertEqual(summary["max_magnitude"], 4.6)
+
+        radio_txt = format_earthquake_radio_alert(ev_near_high)
+        self.assertLessEqual(len(radio_txt.encode("utf-8")), 200)
+        self.assertIn("SISMO M4.2", radio_txt)
+        self.assertIn("IGN", radio_txt)
+
+        # Resolución de canales por índice y nombre
+        self.assertEqual(resolve_channel_indices([2, "raupulus", "Cadiz"]), [2, 6])
+
+    def test_sismos_command_uses_local_db(self):
+        from datetime import datetime, timedelta, timezone
+        from Commands.terremotos import terremotos_callback
+
+        recent_iso = (datetime.now(timezone.utc) - timedelta(hours=1)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        self.db.earthquake_upsert(
+            {
+                "event_id": "es2026cmd1",
+                "occurred_at": recent_iso,
+                "magnitude": 2.9,
+                "alert_level": "medium",
+                "depth_km": 15.0,
+                "location": "GOLFO DE CÁDIZ",
+                "distance_km": 60.0,
+            }
+        )
+
+        replies = []
+        mock_iface = MagicMock()
+        mock_iface.reply_to_message.side_effect = lambda txt, meta: replies.append(txt)
+
+        with patch("Models.Database.Database", return_value=self.db):
+            terremotos_callback(mock_iface, [], "/sismos", {"from": "!12345678"})
+
+        self.assertTrue(replies)
+        joined = "\n".join(replies)
+        self.assertIn("Sismos IGN", joined)
+        self.assertIn("M2.9", joined)
+        self.assertIn("GOLFO DE CÁDIZ", joined)
+
 
 if __name__ == "__main__":
     unittest.main()
