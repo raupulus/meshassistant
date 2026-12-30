@@ -30,6 +30,7 @@ class SerialInterface:
             (self.on_receive_data, "meshtastic.receive.data.TELEMETRY_APP"),
             (self.on_receive_data, "meshtastic.receive.data.67"),
             (self.on_receive_data, "meshtastic.receive"),
+            (self.on_mqtt_uplink, "meshtastic.receive"),
             (self.on_connection_lost, "meshtastic.connection.lost"),
             (self.on_connection_closed, "meshtastic.connection.closed"),
         ]
@@ -47,6 +48,7 @@ class SerialInterface:
         self.last_rx_timestamp = time.time()
         self.last_watchdog_check = time.time()
         self.consecutive_trace_timeouts = 0
+        self._mqtt_uplink = None
 
     def _subscribe(self):
         for handler, topic in self._subscriptions():
@@ -69,6 +71,7 @@ class SerialInterface:
             self.consecutive_trace_timeouts = 0
             self.last_watchdog_check = time.time()
             log_p(f"Conectado al dispositivo Meshtastic en puerto {self.serial_port}")
+            self._ensure_mqtt_uplink()
             log_p(f"Suscribiendo a eventos\n")
             self._subscribe()
             log_p(f"Esperando mensajes...\n")
@@ -77,6 +80,23 @@ class SerialInterface:
             self._needs_reconnect = True
             self.interface = None
 
+
+    def _ensure_mqtt_uplink(self):
+        """Inicializa de forma segura el puente MQTT solo-uplink si está habilitado en env.py."""
+        try:
+            from Models.MqttUplink import get_mqtt_uplink_bridge
+            self._mqtt_uplink = get_mqtt_uplink_bridge()
+        except Exception as e:
+            log_p(f"[mqtt_uplink] No se pudo inicializar (el bot sigue normal): {e}", level="WARN")
+            self._mqtt_uplink = None
+
+    def on_mqtt_uplink(self, packet, interface):
+        """Hook no bloqueante (O(1) en memoria) para subir paquetes recibidos por RF al broker MQTT propio."""
+        try:
+            if self._mqtt_uplink is not None:
+                self._mqtt_uplink.enqueue_rx_packet(packet, interface=interface or self.interface)
+        except Exception:
+            pass
 
     def on_connection_closed(self, interface):
         log_p("on_connection_closed", level="WARN")
@@ -652,10 +672,20 @@ class SerialInterface:
                     except (ValueError, TypeError):
                         pass
                 try:
-                    self.interface.sendText(**kwargs)
+                    sent_pkt = self.interface.sendText(**kwargs)
                 except TypeError:
                     kwargs.pop('replyId', None)
-                    self.interface.sendText(**kwargs)
+                    sent_pkt = self.interface.sendText(**kwargs)
+
+                try:
+                    if self._mqtt_uplink is not None and sent_pkt is not None:
+                        self._mqtt_uplink.enqueue_outbound_packet(
+                            sent_pkt,
+                            channel_idx=channel,
+                            interface=self.interface,
+                        )
+                except Exception:
+                    pass
 
                 log_p("✅ Mensaje enviado al canal público")
                 return True

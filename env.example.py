@@ -136,3 +136,24 @@ RATE_LIMIT_BAN_MINUTES = 15                      # Duración en minutos del prim
 SERIAL_WATCHDOG_ENABLED = True                   # Activa la vigilancia continua del flujo de recepción (RX) serie
 SERIAL_WATCHDOG_TIMEOUT_MINUTES = 20             # Minutos sin recibir ningún paquete por serie para forzar reconexión (0 para desactivar)
 SERIAL_WATCHDOG_MAX_TRACE_TIMEOUTS = 5           # Traces consecutivos con timeout antes de forzar reconexión preventiva (0 para desactivar)
+
+## Puente MQTT Solo-Uplink desde Python (opcional, no bloqueante, documentado en docs/info/20-mqtt-uplink.md)
+## Permite subir a tu propio broker MQTT los paquetes LoRa recibidos por UART sin activar
+## el Wi-Fi interno del nodo ni el flag lora.config_ok_to_mqtt hacia terceros.
+MQTT_UPLINK_ENABLED = False                      # Activar solo si quieres subir a tu broker MQTT propio
+MQTT_UPLINK_HOST = ''                            # Ej: 'mqtt.tu-dominio.ejemplo'
+MQTT_UPLINK_PORT = 8883                          # 8883 (TLS) o 1883 (TCP plano)
+MQTT_UPLINK_TLS = True                           # True para conexión cifrada TLS (recomendado en puerto 8883)
+MQTT_UPLINK_TLS_INSECURE = False                 # Solo True si usas certificado autofirmado en laboratorio
+MQTT_UPLINK_USERNAME = ''                        # Usuario MQTT del gateway (ej. '!a1b2c3d4')
+MQTT_UPLINK_PASSWORD = ''                        # Contraseña MQTT del gateway
+MQTT_UPLINK_ROOT = 'msh/EU_868'                  # Topic raíz Meshtastic
+MQTT_UPLINK_GATEWAY_ID = ''                      # Vacío = autodetecta ID del nodo local ('!xxxxxxxx')
+MQTT_UPLINK_CHANNELS = ['SFNarrow', 'Andalucia', 'Cadiz', 'sos']  # Lista blanca de canales públicos a subir
+MQTT_UPLINK_QUEUE_MAX = 256                      # Tamaño máximo de la cola en RAM (nunca bloquea el bot)
+MQTT_UPLINK_MAX_ITEM_AGE_SEC = 300               # Descarta paquetes con más de N s en cola tras un corte largo
+MQTT_UPLINK_CONNECT_TIMEOUT = 5                  # Timeout TCP/TLS por intento de conexión (segundos)
+MQTT_UPLINK_KEEPALIVE = 30                       # Keepalive MQTT (segundos)
+MQTT_UPLINK_BACKOFF_MIN = 2                      # Espera inicial ante caída de red/broker (segundos)
+MQTT_UPLINK_BACKOFF_MAX = 60                     # Espera máxima ante caída sostenida (segundos)
+MQTT_UPLINK_LOG_INTERVAL_SEC = 300               # Cadencia mínima de logs de aviso mientras el broker está caído

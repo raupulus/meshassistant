@@ -28,6 +28,7 @@ el [`README.md`](../../README.md) y para las normas de desarrollo el
 | 17 | [Dashboard Web](web/00-indice.md) | Mini dashboard web 100% offline integrado en el puerto 8680. |
 | 18 | [Captura Selectiva](18-captura-selectiva.md) | Sniffer de paquetes LoRa, criterios de monitorización y visor Hex Dump. |
 | 19 | [API Propia de Clima](19-api-clima-propia.md) | Contrato genérico HTTP para centralizar meteorología, mareas y avisos vía `WEATHER_API_URL`. |
+| 20 | [Puente MQTT Solo-Uplink](20-mqtt-uplink.md) | Subida asíncrona no bloqueante de paquetes LoRa recibidos por UART hacia un broker MQTT propio. |
 
 ## Convenciones de la documentación
 
